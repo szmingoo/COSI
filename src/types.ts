@@ -33,13 +33,21 @@ export interface EnvStatus {
   java: string;
   sdkRoot: string;
   cmdlineTools: boolean;
+  cmdlineToolsDir: string;
   emulator: boolean;
+  emulatorDir: string;
   adb: boolean;
+  platformToolsDir: string;
+  imagesDir: string;
 }
 
 export interface Settings {
   sdkRoot: string;
   javaHome: string;
+  cmdlineToolsPath: string;
+  emulatorPath: string;
+  platformToolsPath: string;
+  imagesPath: string;
   repoBase: string;
 }
 

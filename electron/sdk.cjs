@@ -52,7 +52,15 @@ function stateFile() {
 }
 
 function defaultSettings() {
-  return { sdkRoot: '', javaHome: '', repoBase: REPO_BASE };
+  return {
+    sdkRoot: '',
+    javaHome: '',
+    cmdlineToolsPath: '',
+    emulatorPath: '',
+    platformToolsPath: '',
+    imagesPath: '',
+    repoBase: REPO_BASE,
+  };
 }
 
 function loadState() {
@@ -73,6 +81,60 @@ function saveState(state) {
 
 function sdkRoot(settings) {
   return settings && settings.sdkRoot ? settings.sdkRoot : path.join(dataDir(), 'sdk');
+}
+
+function cmdlineToolsDir(settings) {
+  return settings && settings.cmdlineToolsPath
+    ? settings.cmdlineToolsPath
+    : path.join(sdkRoot(settings), 'cmdline-tools', 'latest');
+}
+
+// 兼容用户填写 cmdline-tools 根目录（含 latest/bin）或直接填写 latest 目录
+function cmdlineToolsBin(settings) {
+  const dir = cmdlineToolsDir(settings);
+  if (fs.existsSync(path.join(dir, 'bin', 'sdkmanager.bat'))) return path.join(dir, 'bin');
+  if (fs.existsSync(path.join(dir, 'latest', 'bin', 'sdkmanager.bat'))) return path.join(dir, 'latest', 'bin');
+  return path.join(dir, 'bin');
+}
+
+function emulatorDir(settings) {
+  return settings && settings.emulatorPath ? settings.emulatorPath : path.join(sdkRoot(settings), 'emulator');
+}
+
+function emulatorExe(settings) {
+  const target = emulatorDir(settings);
+  return /\.exe$/i.test(target) ? target : path.join(target, 'emulator.exe');
+}
+
+function platformToolsDir(settings) {
+  return settings && settings.platformToolsPath
+    ? settings.platformToolsPath
+    : path.join(sdkRoot(settings), 'platform-tools');
+}
+
+function adbExe(settings) {
+  const target = platformToolsDir(settings);
+  return /\.exe$/i.test(target) ? target : path.join(target, 'adb.exe');
+}
+
+function imagesDir(settings) {
+  return settings && settings.imagesPath ? settings.imagesPath : path.join(sdkRoot(settings), 'system-images');
+}
+
+// avdmanager 只认 $ANDROID_HOME/system-images，自定义镜像目录时建立目录联接
+function ensureImagesLink(settings) {
+  const custom = imagesDir(settings);
+  const link = path.join(sdkRoot(settings), 'system-images');
+  if (path.resolve(custom) === path.resolve(link)) return;
+  ensureDir(custom);
+  if (fs.existsSync(link)) {
+    try {
+      const st = fs.lstatSync(link);
+      if (st.isSymbolicLink() && path.resolve(fs.readlinkSync(link)) === path.resolve(custom)) return;
+    } catch { /* ignore */ }
+    return; // 已存在真实目录时不覆盖，避免误删用户数据
+  }
+  try { fs.symlinkSync(custom, link, 'junction'); } catch { /* 权限不足时忽略 */ }
 }
 
 function avdHome() {
@@ -100,11 +162,13 @@ function buildEnv(settings) {
   env.ANDROID_SDK_ROOT = root;
   env.ANDROID_AVD_HOME = avdHome();
   env.JAVA_HOME = java || env.JAVA_HOME || '';
+  const emuDir = emulatorDir(settings);
+  const ptDir = platformToolsDir(settings);
   const paths = [
     java && path.join(java, 'bin'),
-    path.join(root, 'cmdline-tools', 'latest', 'bin'),
-    path.join(root, 'emulator'),
-    path.join(root, 'platform-tools'),
+    cmdlineToolsBin(settings),
+    /\.exe$/i.test(emuDir) ? path.dirname(emuDir) : emuDir,
+    /\.exe$/i.test(ptDir) ? path.dirname(ptDir) : ptDir,
   ].filter(Boolean);
   env.PATH = [...paths, env.PATH || ''].join(path.delimiter);
   return env;
@@ -225,6 +289,20 @@ async function extractZip(zip, dest) {
   await run(tarExe, ['-xf', zip, '-C', dest]);
 }
 
+// 压缩包内通常带一层同名目录，解压后把该目录内容复制到目标安装目录
+async function extractPackageZip(zip, destDir, folderName) {
+  ensureDir(destDir);
+  const tmp = path.join(dataDir(), 'cache', 'unpack-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+  ensureDir(tmp);
+  try {
+    await extractZip(zip, tmp);
+    const src = fs.existsSync(path.join(tmp, folderName)) ? path.join(tmp, folderName) : tmp;
+    fs.cpSync(src, destDir, { recursive: true });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function locateJdk(dir) {
   if (fs.existsSync(path.join(dir, 'bin', 'java.exe'))) return dir;
   for (const entry of fs.readdirSync(dir)) {
@@ -252,50 +330,55 @@ function parsedPercent(text) {
 }
 
 function sdkmanagerPath(settings) {
-  return path.join(sdkRoot(settings), 'cmdline-tools', 'latest', 'bin', 'sdkmanager.bat');
+  return path.join(cmdlineToolsBin(settings), 'sdkmanager.bat');
 }
 
 function avdmanagerPath(settings) {
-  return path.join(sdkRoot(settings), 'cmdline-tools', 'latest', 'bin', 'avdmanager.bat');
+  return path.join(cmdlineToolsBin(settings), 'avdmanager.bat');
 }
 
 function emulatorPath(settings) {
-  return path.join(sdkRoot(settings), 'emulator', 'emulator.exe');
+  return emulatorExe(settings);
 }
 
 function adbPath(settings) {
-  return path.join(sdkRoot(settings), 'platform-tools', 'adb.exe');
+  return adbExe(settings);
 }
 
 async function environmentStatus(settings) {
   const root = sdkRoot(settings);
   const java = findJavaHome(settings);
-  const sdkman = fs.existsSync(sdkmanagerPath(settings));
+  const cmdlineTools = fs.existsSync(sdkmanagerPath(settings));
   const emulator = fs.existsSync(emulatorPath(settings));
   const adb = fs.existsSync(adbPath(settings));
   return {
-    ready: Boolean(java && sdkman && emulator && adb),
+    ready: Boolean(java && cmdlineTools && emulator && adb),
     java: java || '',
     sdkRoot: root,
-    cmdlineTools: sdkman,
+    cmdlineTools,
+    cmdlineToolsDir: cmdlineToolsDir(settings),
     emulator,
+    emulatorDir: emulatorDir(settings),
     adb,
+    platformToolsDir: platformToolsDir(settings),
+    imagesDir: imagesDir(settings),
   };
 }
 
-// 首次准备环境：JDK 17 + cmdline-tools + emulator + platform-tools
+// 一键安装依赖：仅补装缺失组件，尊重各组件自定义路径
 async function prepareEnvironment(settings, report = () => {}) {
   const root = ensureDir(sdkRoot(settings));
+  ensureImagesLink(settings);
   const env = buildEnv(settings);
   let java = findJavaHome(settings);
 
   if (!java) {
-    report({ stage: 'jdk', message: '正在下载 Microsoft OpenJDK 21…', percent: 0 });
+    report({ stage: 'jdk', message: '正在下载 OpenJDK 21（清华镜像）…', percent: 0 });
     const zip = path.join(dataDir(), 'cache', 'microsoft-jdk-21-windows-x64.zip');
     if (!fs.existsSync(zip) || fs.statSync(zip).size < 10000000) {
-      await download(JDK_URL, zip, percent => report({ stage: 'jdk', message: '正在下载 Microsoft OpenJDK 21…', percent }));
+      await downloadWithRetry(JDK_URL, zip, percent => report({ stage: 'jdk', message: '正在下载 OpenJDK 21（清华镜像）…', percent }), 205447663);
     }
-    const target = ensureDir(path.join(dataDir(), 'runtime'));
+    const target = ensureDir(settings.javaHome || path.join(dataDir(), 'runtime'));
     report({ stage: 'jdk', message: '正在解压 JDK 21…', percent: 100 });
     await extractZip(zip, target);
     java = locateJdk(target);
@@ -308,19 +391,10 @@ async function prepareEnvironment(settings, report = () => {}) {
     report({ stage: 'tools', message: '正在下载 Android SDK command-line tools…', percent: 0 });
     const zip = path.join(dataDir(), 'cache', 'commandlinetools-win-17093898_latest.zip');
     if (!fs.existsSync(zip) || fs.statSync(zip).size < 100000000) {
-      await download(CMDLINE_TOOLS_URL, zip, percent => report({ stage: 'tools', message: '正在下载 Android SDK command-line tools…', percent }));
+      await downloadWithRetry(CMDLINE_TOOLS_URL, zip, percent => report({ stage: 'tools', message: '正在下载 Android SDK command-line tools…', percent }), 148405829);
     }
-    const tmp = path.join(dataDir(), 'cache', 'cmdline-tools-unpack');
-    fs.rmSync(tmp, { recursive: true, force: true });
-    ensureDir(tmp);
     report({ stage: 'tools', message: '正在解压 command-line tools…', percent: 100 });
-    await extractZip(zip, tmp);
-    const srcDir = path.join(tmp, 'cmdline-tools');
-    const dstDir = path.join(root, 'cmdline-tools', 'latest');
-    fs.rmSync(dstDir, { recursive: true, force: true });
-    ensureDir(path.dirname(dstDir));
-    fs.cpSync(srcDir, dstDir, { recursive: true });
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await extractPackageZip(zip, cmdlineToolsDir(settings), 'cmdline-tools');
   }
 
   writeLicenses(root);
@@ -340,10 +414,12 @@ async function prepareEnvironment(settings, report = () => {}) {
         await downloadWithRetry(arc.url, zip, percent => report({ stage: 'components', message, percent }), arc.size);
       }
       report({ stage: 'components', message: `正在解压 ${pkg}…`, percent: 100 });
-      await extractZip(zip, root);
+      const destDir = pkg === 'emulator' ? emulatorDir(settings) : platformToolsDir(settings);
+      await extractPackageZip(zip, destDir, pkg);
     }
   }
-  report({ stage: 'done', message: '环境已就绪', percent: 100 });
+  ensureImagesLink(settings);
+  report({ stage: 'done', message: '依赖已全部安装', percent: 100 });
   return environmentStatus(settings);
 }
 
@@ -378,7 +454,6 @@ function apiSortKey(api) {
 }
 
 async function listImages(settings) {
-  const root = sdkRoot(settings);
   let all = BUILTIN_IMAGES.map(item => ({ ...item, play: item.tag.includes('playstore') }));
   let online = false;
   const collected = new Map();
@@ -398,9 +473,10 @@ async function listImages(settings) {
     all = all.filter(item => item.abi === 'x86_64');
     all.sort((a, b) => apiSortKey(b.api) - apiSortKey(a.api) || Number(b.play) - Number(a.play));
   }
+  const imgRoot = imagesDir(settings);
   return all.map(item => ({
     ...item,
-    installed: fs.existsSync(path.join(root, 'system-images', item.api, item.tag, item.abi, 'package.xml')),
+    installed: fs.existsSync(path.join(imgRoot, 'android-' + item.api.replace(/^android-/, ''), item.tag, item.abi, 'package.xml')),
     online,
   }));
 }
@@ -484,7 +560,7 @@ async function installImage(settings, imageId, report = () => {}) {
     await downloadWithRetry(found.url, zip, percent => report({ message, percent }), found.size);
   }
   const parts = imageId.split(';');
-  const target = path.join(sdkRoot(settings), 'system-images', parts[1], parts[2]);
+  const target = path.join(imagesDir(settings), parts[1], parts[2]);
   ensureDir(target);
   report({ message: '正在解压系统镜像…', percent: 100 });
   await extractZip(zip, target);
@@ -498,7 +574,7 @@ async function uninstallImage(settings, imageId) {
   if (devices.length) throw new Error(`已有设备使用此镜像（${devices.map(d => d.name).join('、')}），请先删除对应设备`);
   const parts = String(imageId || '').split(';');
   if (parts.length !== 4 || !parts[0].startsWith('system-images')) throw new Error('无效的镜像 ID');
-  const abiDir = path.join(sdkRoot(settings), 'system-images', parts[1], parts[2], parts[3]);
+  const abiDir = path.join(imagesDir(settings), parts[1], parts[2], parts[3]);
   fs.rmSync(abiDir, { recursive: true, force: true });
   return listImages(settings);
 }
@@ -544,8 +620,9 @@ async function createDevice(settings, input) {
   const api = parts[1] || '';
   const tag = parts[2] || '';
   const abi = parts[3] || 'x86_64';
-  const installedMarker = path.join(sdkRoot(settings), 'system-images', api, tag, abi, 'package.xml');
+  const installedMarker = path.join(imagesDir(settings), api, tag, abi, 'package.xml');
   if (!fs.existsSync(installedMarker)) throw new Error('该镜像尚未下载，请先在「镜像」页面下载');
+  ensureImagesLink(settings);
   const env = buildEnv(settings);
   await run(avdmanagerPath(settings), ['create', 'avd', '-n', id, '-k', imageId, '--force'], { env });
   const ini = path.join(avdHome(), `${id}.avd`, 'config.ini');
@@ -677,6 +754,11 @@ module.exports = {
   saveState,
   defaultSettings,
   sdkRoot,
+  cmdlineToolsDir,
+  emulatorDir,
+  platformToolsDir,
+  imagesDir,
+  ensureImagesLink,
   buildEnv,
   environmentStatus,
   prepareEnvironment,

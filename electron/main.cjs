@@ -50,28 +50,33 @@ function startPolling() {
   void pushStatus();
 }
 
-async function ensureEnvironment(auto = false) {
-  if (preparing) return;
-  const settings = currentSettings();
-  const status = await sdk.environmentStatus(settings);
-  if (status.ready) {
-    send('env:status', status);
-    return status;
+async function pushEnvStatus() {
+  try {
+    send('env:status', await sdk.environmentStatus(currentSettings()));
+  } catch (err) {
+    send('env:error', { message: err.message });
   }
-  if (auto) {
-    preparing = true;
-    try {
-      await sdk.prepareEnvironment(settings, progress => reportEnvProgress(progress));
-      const ready = await sdk.environmentStatus(currentSettings());
-      send('env:status', ready);
-      return ready;
-    } catch (err) {
-      send('env:error', { message: err.message });
-      throw err;
-    } finally {
-      preparing = false;
-    }
+}
+
+async function installDependencies() {
+  if (preparing) return sdk.environmentStatus(currentSettings());
+  preparing = true;
+  try {
+    await sdk.prepareEnvironment(currentSettings(), progress => reportEnvProgress(progress));
+    const ready = await sdk.environmentStatus(currentSettings());
+    send('env:status', ready);
+    return ready;
+  } catch (err) {
+    send('env:error', { message: err.message });
+    throw err;
+  } finally {
+    preparing = false;
   }
+}
+
+async function requireDependencies() {
+  const status = await sdk.environmentStatus(currentSettings());
+  if (!status.ready) throw new Error('请到环境设置页面安装所需依赖');
   return status;
 }
 
@@ -107,19 +112,11 @@ function registerIpc() {
       .catch(() => {}).finally(() => win && win.close());
   });
   ipcMain.handle('env:status', async () => sdk.environmentStatus(currentSettings()));
-  ipcMain.handle('env:prepare', async () => {
-    preparing = true;
-    try {
-      await sdk.prepareEnvironment(currentSettings(), progress => reportEnvProgress(progress));
-      const ready = await sdk.environmentStatus(currentSettings());
-      send('env:status', ready);
-      return ready;
-    } finally {
-      preparing = false;
-    }
-  });
+  ipcMain.handle('env:install', () => installDependencies());
+  ipcMain.handle('env:prepare', () => installDependencies());
   ipcMain.handle('images:list', async () => sdk.listImages(currentSettings()));
   ipcMain.handle('images:install', async (_e, imageId) => {
+    await requireDependencies();
     if (installingImage) throw new Error('已有镜像正在下载，请等待完成');
     installingImage = true;
     try {
@@ -135,11 +132,13 @@ function registerIpc() {
   });
   ipcMain.handle('devices:list', async () => sdk.deviceStatuses(currentSettings()));
   ipcMain.handle('devices:create', async (_e, input) => {
+    await requireDependencies();
     const device = await sdk.createDevice(currentSettings(), input);
     await pushStatus();
     return device;
   });
   ipcMain.handle('devices:start', async (_e, id) => {
+    await requireDependencies();
     const result = await sdk.startDevice(currentSettings(), id);
     await pushStatus();
     return result;
@@ -159,6 +158,7 @@ function registerIpc() {
     const state = sdk.loadState();
     state.settings = { ...state.settings, ...patch };
     sdk.saveState(state);
+    sdk.ensureImagesLink(state.settings);
     return state.settings;
   });
 }
@@ -175,9 +175,8 @@ app.whenReady().then(async () => {
   createWindow();
   await rendererReady;
   startPolling();
-  try {
-    await ensureEnvironment(true);
-  } catch { /* 由前端展示重试入口 */ }
+  // 首次启动不自动下载依赖，仅汇报当前安装状态，由用户到「环境设置」点击「一键安装依赖」
+  await pushEnvStatus();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

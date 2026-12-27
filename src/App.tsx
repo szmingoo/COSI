@@ -73,7 +73,9 @@ export default function App() {
     name: '', imageId: '', width: 1408, height: 792, dpi: 160, ramGb: 2, cpuCores: 2,
   });
   const [createError, setCreateError] = useState('');
-  const [settings, setSettings] = useState<AppSettings>({ sdkRoot: '', javaHome: '', repoBase: '' });
+  const [settings, setSettings] = useState<AppSettings>({
+    sdkRoot: '', javaHome: '', cmdlineToolsPath: '', emulatorPath: '', platformToolsPath: '', imagesPath: '', repoBase: '',
+  });
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [toast, setToast] = useState('');
 
@@ -135,6 +137,7 @@ export default function App() {
   }, [devices, search]);
 
   const handleToggle = async (device: Device) => {
+    if (!env?.ready) { notify('请到环境设置页面安装所需依赖'); return; }
     setBusyId(device.id);
     try {
       if (device.running) {
@@ -188,10 +191,19 @@ export default function App() {
     } finally { setBusyId(''); }
   };
 
-  const handlePrepare = async () => {
+  const handleInstallDeps = async () => {
     setEnvError('');
-    try { await api.prepareEnv(); notify('环境已就绪'); }
-    catch (err) { setEnvError(String(err)); }
+    setEnvProgress({ stage: 'install', message: '正在安装所需依赖…', percent: 0 });
+    try {
+      setSettings(await api.saveSettings(settings));
+      const status = await api.installDeps();
+      setEnv(status);
+      notify('依赖已安装完成');
+      await refreshImages();
+    } catch (err) {
+      setEnvError(String(err));
+      notify(`安装失败：${String(err)}`);
+    } finally { setEnvProgress(null); }
   };
 
   const handleSaveSettings = async () => {
@@ -206,6 +218,14 @@ export default function App() {
   };
 
   const downloadingImage = downloading ? images.find(i => i.id === downloading.imageId) : null;
+  const envRows = [
+    { label: 'Java (JDK)', path: env?.java || '', ok: Boolean(env?.java), check: true },
+    { label: 'SDK 根目录', path: env?.sdkRoot || '', ok: true, check: false },
+    { label: 'command-line tools', path: env?.cmdlineToolsDir || '', ok: Boolean(env?.cmdlineTools), check: true },
+    { label: 'emulator', path: env?.emulatorDir || '', ok: Boolean(env?.emulator), check: true },
+    { label: 'platform-tools (ADB)', path: env?.platformToolsDir || '', ok: Boolean(env?.adb), check: true },
+    { label: 'AAOS 镜像目录', path: env?.imagesDir || '', ok: true, check: false },
+  ];
 
   return (
     <div className="app">
@@ -238,8 +258,11 @@ export default function App() {
           {tab === 'devices' ? (
             <>
               <div className="toolbar">
-                <button type="button" className="btn btn-primary" disabled={!env?.ready || busyId === '__create__'}
-                  onClick={() => { setCreating(true); setCreateError(''); void refreshImages(); }}>
+                <button type="button" className="btn btn-primary" disabled={busyId === '__create__'}
+                  onClick={() => {
+                    if (!env?.ready) { notify('请到环境设置页面安装所需依赖'); return; }
+                    setCreating(true); setCreateError(''); void refreshImages();
+                  }}>
                   <Plus size={16} />新建设备
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => void api.devices().then(l => { if (Array.isArray(l)) setDevices(l); })} title="刷新列表">
@@ -250,20 +273,20 @@ export default function App() {
                   <input type="search" placeholder="搜索设备名称或系统镜像" value={search} onChange={e => setSearch(e.target.value)} />
                 </div>
                 <div className={`env-chip${env?.ready ? ' ok' : ''}`}>
-                  {env?.ready ? <CheckCircle2 size={14} /> : <Loader2 size={14} className="spin" />}
-                  {env?.ready ? '环境已就绪' : '正在准备环境…'}
+                  {env?.ready ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                  {env?.ready ? '环境已就绪' : '依赖未安装'}
                 </div>
               </div>
 
               {!env?.ready && (
                 <div className="env-banner">
                   <div className="env-banner-head">
-                    <span>{envError ? <AlertCircle size={16} /> : <Loader2 size={16} className="spin" />}</span>
-                    <strong>{envError ? '环境准备失败' : (envProgress?.message || '首次启动正在准备 Android SDK 与官方模拟器环境…')}</strong>
-                    {envError && <button type="button" className="btn btn-sm" onClick={() => void handlePrepare()}>重试</button>}
+                    <span><AlertCircle size={16} /></span>
+                    <strong>{envError ? `依赖安装失败：${envError}` : '尚未安装所需依赖'}</strong>
+                    <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>前往环境设置</button>
                   </div>
                   {envProgress && <div className="progress"><div style={{ width: `${envProgress.percent}%` }} /></div>}
-                  <p className="muted">将从国内镜像自动下载 OpenJDK 21、Android SDK command-line tools、emulator 与 platform-tools（约 820 MB，仅首次，支持断点续传）。</p>
+                  <p className="muted">首次安装 COSI 不会自动下载依赖；点击「启动设备」或「新建设备」时会提示安装，也可到「环境设置」配置路径后点击「一键安装依赖」。</p>
                 </div>
               )}
 
@@ -292,7 +315,7 @@ export default function App() {
                     <div className="device-control">
                       <button type="button" className={`power-btn${device.running ? ' running' : ''}`}
                         title={device.running ? '停止设备' : '启动设备'} aria-label={device.running ? '停止设备' : '启动设备'}
-                        disabled={busyId === device.id || !env?.ready}
+                        disabled={busyId === device.id}
                         onClick={() => void handleToggle(device)}>
                         {busyId === device.id ? <Loader2 size={18} className="spin" /> : device.running ? <Square size={16} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
                       </button>
@@ -329,12 +352,11 @@ export default function App() {
               {!env?.ready && (
                 <div className="env-banner">
                   <div className="env-banner-head">
-                    <span>{envError ? <AlertCircle size={16} /> : <Loader2 size={16} className="spin" />}</span>
-                    <strong>{envError ? '环境准备失败' : (envProgress?.message || '首次启动正在准备 Android SDK 与官方模拟器环境…')}</strong>
-                    {envError && <button type="button" className="btn btn-sm" onClick={() => void handlePrepare()}>重试</button>}
+                    <span><AlertCircle size={16} /></span>
+                    <strong>尚未安装所需依赖</strong>
+                    <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>前往环境设置</button>
                   </div>
-                  {envProgress && <div className="progress"><div style={{ width: `${envProgress.percent}%` }} /></div>}
-                  <p className="muted">系统镜像下载需要模拟器环境就绪后使用。</p>
+                  <p className="muted">请先到「环境设置」点击「一键安装依赖」，完成后再下载系统镜像。</p>
                 </div>
               )}
 
@@ -405,25 +427,51 @@ export default function App() {
           ) : (
             <div className="settings-page">
               <h2>环境设置</h2>
-              <p className="muted">默认由 COSI 自动下载并管理 JDK 21 与 Android SDK；如本机已安装，可直接指定路径复用。</p>
-              <label className="field">Android SDK 路径（留空使用 COSI 自动目录）
+              <p className="muted">首次安装 COSI 不会自动下载依赖；可在此配置各组件安装路径，再点击「一键安装依赖」（已安装组件会自动跳过）。留空使用默认目录。</p>
+              <label className="field">Android SDK 路径（留空使用 %LOCALAPPDATA%\COSI\sdk）
                 <input value={settings.sdkRoot} placeholder="例如 C:\Android\Sdk" onChange={e => setSettings({ ...settings, sdkRoot: e.target.value })} />
               </label>
-              <label className="field">JDK 路径（需 JDK 21 及以上，留空自动下载）
+              <label className="field">Java / JDK 路径（需 JDK 21 及以上，留空自动下载到默认目录）
                 <input value={settings.javaHome} placeholder="例如 C:\Program Files\Java\jdk-21" onChange={e => setSettings({ ...settings, javaHome: e.target.value })} />
+              </label>
+              <label className="field">command-line tools 路径（含 sdkmanager / avdmanager，留空使用 SDK 默认目录）
+                <input value={settings.cmdlineToolsPath} placeholder="例如 D:\Android\cmdline-tools\latest" onChange={e => setSettings({ ...settings, cmdlineToolsPath: e.target.value })} />
+              </label>
+              <label className="field">emulator 路径（模拟器引擎目录，留空使用 SDK 默认目录）
+                <input value={settings.emulatorPath} placeholder="例如 D:\Android\emulator" onChange={e => setSettings({ ...settings, emulatorPath: e.target.value })} />
+              </label>
+              <label className="field">platform-tools (ADB) 路径（留空使用 SDK 默认目录）
+                <input value={settings.platformToolsPath} placeholder="例如 D:\Android\platform-tools" onChange={e => setSettings({ ...settings, platformToolsPath: e.target.value })} />
+              </label>
+              <label className="field">AAOS 镜像存放路径（留空使用 SDK 下 system-images）
+                <input value={settings.imagesPath} placeholder="例如 D:\AAOS\system-images" onChange={e => setSettings({ ...settings, imagesPath: e.target.value })} />
               </label>
               <div className="row-actions">
                 <button type="button" className="btn btn-primary" onClick={() => void handleSaveSettings()}>
                   {settingsSaved ? <Check size={15} /> : null}保存设置
                 </button>
-                <button type="button" className="btn" onClick={() => void handlePrepare()}><RefreshCw size={14} />重新准备环境</button>
+                <button type="button" className="btn" disabled={Boolean(envProgress)}
+                  onClick={() => void handleInstallDeps()}>
+                  {envProgress ? <Loader2 size={14} className="spin" /> : <Download size={14} />}一键安装依赖
+                </button>
               </div>
+              {envProgress && (
+                <div className="install-progress">
+                  <span>{envProgress.message} {envProgress.percent}%</span>
+                  <div className="progress"><div style={{ width: `${envProgress.percent}%` }} /></div>
+                </div>
+              )}
+              {envError && <div className="error-box inline-error"><AlertCircle size={14} />{envError}</div>}
               <div className="env-detail">
-                <div><span>Java</span><span className="mono">{env?.java || '未就绪'}</span></div>
-                <div><span>SDK 根目录</span><span className="mono">{env?.sdkRoot || ''}</span></div>
-                <div><span>command-line tools</span><span>{env?.cmdlineTools ? '已安装' : '缺失'}</span></div>
-                <div><span>emulator</span><span>{env?.emulator ? '已安装' : '缺失'}</span></div>
-                <div><span>platform-tools (ADB)</span><span>{env?.adb ? '已安装' : '缺失'}</span></div>
+                {envRows.map(row => (
+                  <div key={row.label}>
+                    <span>{row.label}</span>
+                    <span className="mono env-path">
+                      <span className="env-path-text">{row.path || '—'}</span>
+                      {row.check && <em className={`env-badge ${row.ok ? 'ok' : 'missing'}`}>{row.ok ? '已安装' : '未安装'}</em>}
+                    </span>
+                  </div>
+                ))}
               </div>
               {devices.length > 0 && (
                 <div className="manage-devices">

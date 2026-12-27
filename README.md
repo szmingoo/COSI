@@ -19,12 +19,12 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 ## 安装与首次启动
 
 1. 运行 `COSI-Setup-1.0.0.exe`，按提示安装（默认安装到当前用户目录，可自定义）。
-2. 首次启动时会自动从国内镜像下载并显示进度（支持断点续传）：
+2. 首次启动**不会自动下载依赖**。点击「启动设备」或「新建设备」时会提示「请到环境设置页面安装所需依赖」；也可直接进入「环境设置」配置各组件路径后点击「一键安装依赖」，按需补装（支持断点续传）：
    - Temurin OpenJDK 21（清华镜像，约 205 MB）
    - Android SDK command-line tools 24.0（腾讯云镜像，约 148 MB）
    - `emulator`（约 457 MB）与 `platform-tools`（含 ADB，约 8 MB）
    - 自动接受 SDK 许可证并写入 `licenses` 目录
-3. 环境就绪后即可新建设备。整个过程仅首次需要，约 820 MB 下载量；AAOS 系统镜像同样从腾讯云镜像下载（单个约 1.5 GB）。
+3. 依赖就绪后即可在「镜像」页下载 AAOS 系统镜像并新建设备。依赖合计约 820 MB，单个 AAOS 系统镜像约 1.5 GB。
 
 > 如本机已安装 Android Studio / JDK 21，可在「设置」页填写已有 SDK 与 JDK 路径，跳过下载直接复用。
 
@@ -71,8 +71,12 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 ## 设置页
 
 - **Android SDK 路径**：留空使用 `%LOCALAPPDATA%\COSI\sdk`；填写后复用已有 SDK。
-- **JDK 路径**：留空自动下载 JDK 21；填写后复用本机 JDK 21+。
-- **保存设置 / 重新准备环境**：修改路径后触发环境检测与补装。
+- **Java / JDK 路径**：需 JDK 21 及以上，留空自动下载到 `%LOCALAPPDATA%\COSI\runtime`。
+- **command-line tools 路径**：包含 `sdkmanager` / `avdmanager` 的工具目录，留空使用 SDK 下 `cmdline-tools\latest`。
+- **emulator 路径**：模拟器引擎目录，留空使用 SDK 下 `emulator`。
+- **platform-tools (ADB) 路径**：留空使用 SDK 下 `platform-tools`。
+- **AAOS 镜像存放路径**：留空使用 SDK 下 `system-images`；自定义时会自动建立目录联接供 `avdmanager` 识别（建议在下载镜像前配置，已有镜像需手动迁移）。
+- **保存设置**：仅保存路径配置；**一键安装依赖**：保存当前配置并只补装缺失组件，已安装组件自动跳过。
 - **已创建设备**：查看已创建的 AVD，仅允许删除未运行中的设备（会同时删除对应 AVD 目录）。
 
 ## 数据目录
@@ -100,6 +104,9 @@ COSI 默认走国内镜像（`mirrors.cloud.tencent.com/AndroidSDK`、`mirrors.t
 
 **Q：能否用 ADB 连接 COSI 里的车机？**
 可以。设备运行后通过 `adb connect 127.0.0.1:<adb端口+1>` 或直接对 `emulator-<端口>` 执行 ADB 命令，例如 `adb -s emulator-5554 shell getprop ro.build.version.release`。注意 AAOS 模拟器是纯软件镜像，没有真实车机的 USB VID。
+
+**Q：command-line tools 是什么，用来干什么？**
+Android SDK Command-Line Tools 是 Google 官方的命令行工具包，提供 `avdmanager`（创建/管理 AVD 设备配置）与 `sdkmanager`（查询/管理 SDK 包）。COSI 用 `avdmanager` 创建设备；组件与系统镜像下载已改为国内镜像直连 + 断点续传，不再依赖 `sdkmanager` 下载。
 
 **Q：为什么设备列表只有启动/停止？**
 按设计定位，COSI 只负责官方 AAOS 镜像的选择与模拟器生命周期管理，不提供快照、多开配置、应用安装等附加功能。

@@ -143,7 +143,7 @@ button { cursor: pointer; }
 }
 .empty p { margin: 0; }
 
-.settings-page { max-width: 720px; }
+.settings-page { max-width: 780px; }
 .settings-page h2 { margin: 0 0 6px; font-size: 19px; }
 .settings-page h3 { margin: 0 0 10px; font-size: 14px; }
 .settings-page > p { margin: 0 0 22px; }
@@ -159,6 +159,15 @@ button { cursor: pointer; }
 .env-detail > div:last-child { border-bottom: 0; }
 .env-detail span:first-child { color: var(--muted); }
 .env-detail span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-detail .env-path { display: flex; align-items: center; justify-content: flex-end; gap: 8px; overflow: visible; }
+.env-path-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-badge {
+  font-style: normal; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; flex: none;
+  font-size: 11px; padding: 1px 7px; border-radius: 10px;
+}
+.env-badge.ok { background: #e9f9f1; color: #159760; }
+.env-badge.missing { background: #fff0f1; color: #d33d45; }
+.settings-page .install-progress { margin-bottom: 14px; color: #1b68d8; }
 .manage-devices { margin-top: 26px; }
 .manage-row { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid #f0f2f6; }
 .manage-row .mono { flex: 1; font-size: 11px; }
