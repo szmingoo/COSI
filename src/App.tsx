@@ -29,8 +29,15 @@ const RESOLUTIONS = [
 ];
 
 function CarThumbnail({ screenshot, running }: { screenshot?: string; running: boolean }) {
-  if (running && screenshot) {
-    return <img className="thumb-shot" src={`data:image/png;base64,${screenshot}`} alt="实时画面" />;
+  const [display, setDisplay] = useState('');
+  useEffect(() => {
+    if (!running) { setDisplay(''); return; }
+    // 只在拿到有效新帧时更新，未拿到时保留上一帧，避免刷新闪烁
+    if (screenshot) setDisplay(screenshot);
+  }, [screenshot, running]);
+  if (running && display) {
+    return <img className="thumb-shot" src={`data:image/png;base64,${display}`} alt="实时画面"
+      onError={() => setDisplay('')} />;
   }
   return (
     <div className="thumb-placeholder">

@@ -820,6 +820,7 @@ async function updateDevice(settings, id, input) {
 }
 
 const processes = new Map();
+const screenshots = new Map();
 
 function runningProcess(id) {
   const child = processes.get(id);
@@ -855,6 +856,7 @@ async function startDevice(settings, id) {
 }
 
 async function stopDevice(settings, id) {
+  screenshots.delete(id);
   const state = loadState();
   const device = state.devices.find(d => d.id === id);
   const adb = adbPath(settings);
@@ -888,7 +890,9 @@ async function screenshot(settings, device) {
     binary: true,
   });
   if (result.code === 0 && Buffer.isBuffer(result.stdout) && result.stdout.length > 100) {
-    return result.stdout.toString('base64');
+    // 校验 PNG 文件头，避免端口冲突时抓到别的设备/错误文本导致前端显示破图
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (result.stdout.subarray(0, 8).equals(pngMagic)) return result.stdout.toString('base64');
   }
   return '';
 }
@@ -959,6 +963,15 @@ async function deviceStatuses(settings) {
   return Promise.all(state.devices.map(async d => {
     const running = Boolean(runningProcess(d.id));
     const adbPort = d.adbPort || 0;
+    let shot = '';
+    if (running) {
+      // 抓不到新帧时沿用上一帧有效截图，避免缩略图闪烁或变破图；从未成功过则显示默认占位图
+      shot = await screenshot(settings, d);
+      if (shot) screenshots.set(d.id, shot);
+      else shot = screenshots.get(d.id) || '';
+    } else {
+      screenshots.delete(d.id);
+    }
     return {
       ...d,
       running,
@@ -966,7 +979,7 @@ async function deviceStatuses(settings) {
       adbTcpPort: adbPort ? adbPort + 1 : 0,
       guestIp: '10.0.2.15',
       hostIp: '10.0.2.2',
-      screenshot: running ? await screenshot(settings, d) : '',
+      screenshot: shot,
     };
   }));
 }
