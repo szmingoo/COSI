@@ -51,12 +51,12 @@ button { cursor: pointer; }
 
 .body { flex: 1; display: flex; min-height: 0; }
 .side {
-  width: 76px; flex: none; border-right: 1px solid #e8e8e8; background: var(--chrome);
-  padding: 16px 7px; display: flex; flex-direction: column; gap: 8px; align-items: center;
+  width: 113px; flex: none; border-right: 1px solid #e8e8e8; background: var(--chrome);
+  padding: 24px 11px 16px; display: flex; flex-direction: column; gap: 8px; align-items: center;
 }
 .side-item {
-  width: 62px; padding: 9px 0; border: 0; border-radius: 9px; background: transparent;
-  color: #626262; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px;
+  width: 91px; padding: 12px 0; border: 0; border-radius: 10px; background: transparent;
+  color: #626262; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 13px;
 }
 .side-item:hover { background: #ebebeb; }
 .side-item.active { background: #e5e5e5; color: var(--ink); font-weight: 650; }

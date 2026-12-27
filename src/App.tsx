@@ -374,10 +374,10 @@ export default function App() {
       <div className="body">
         <nav className="side">
           <button type="button" className={`side-item${tab === 'devices' ? ' active' : ''}`} onClick={() => setTab('devices')} title="设备">
-            <Monitor size={19} strokeWidth={1.8} /><span>设备</span>
+            <Monitor size={24} strokeWidth={1.7} /><span>设备</span>
           </button>
           <button type="button" className={`side-item${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')} title="设置">
-            <Settings size={19} strokeWidth={1.8} /><span>设置</span>
+            <Settings size={24} strokeWidth={1.7} /><span>设置</span>
           </button>
         </nav>
 
