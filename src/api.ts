@@ -11,6 +11,7 @@ export const api = {
   prepareEnv: () => invoke<EnvStatus>('env:prepare'),
   images: () => invoke<ImageOption[]>('images:list'),
   installImage: (imageId: string) => invoke<ImageOption[]>('images:install', imageId),
+  uninstallImage: (imageId: string) => invoke<ImageOption[]>('images:uninstall', imageId),
   devices: () => invoke<Device[]>('devices:list'),
   createDevice: (input: NewDeviceInput) => invoke<Device>('devices:create', input),
   startDevice: (id: string) => invoke<{ started: boolean }>('devices:start', id),

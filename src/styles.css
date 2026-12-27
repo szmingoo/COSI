@@ -208,6 +208,44 @@ button { cursor: pointer; }
   margin-top: 10px; padding: 9px 11px; border-radius: 7px; background: #fff0f1; color: #d33d45;
   display: flex; align-items: center; gap: 6px; font-size: 12px;
 }
+
+/* 镜像管理页 */
+.page-title { margin: 0 0 4px; font-size: 19px; }
+.page-sub { margin: 0; font-size: 12px; }
+.toolbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.filter-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.filter-tabs { display: flex; gap: 6px; }
+.filter-tab {
+  height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 15px;
+  background: #fff; color: #6c7789; font-size: 12px;
+}
+.filter-tab:hover { background: #f5f7fb; }
+.filter-tab.active { background: #eaf1ff; border-color: #bad2ff; color: var(--blue); font-weight: 600; }
+.image-search {
+  margin-left: auto; display: flex; align-items: center; gap: 7px; height: 32px;
+  padding: 0 11px; border: 1px solid #e6eaf1; border-radius: 7px; color: var(--muted); background: #fafbfd;
+}
+.image-search input { border: 0; outline: 0; background: transparent; width: 200px; color: var(--ink); }
+.image-cards { display: flex; flex-direction: column; gap: 10px; }
+.image-card {
+  display: flex; align-items: center; gap: 16px; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  transition: border-color .15s, box-shadow .15s;
+}
+.image-card:hover { border-color: #cfdcf3; box-shadow: 0 3px 14px #1f5bd60a; }
+.image-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.image-card-title { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 650; }
+.image-card-id { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-card-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.image-card-action { flex: none; }
+.download-card {
+  border: 1px solid #dbe8ff; background: #f3f8ff; border-radius: 10px;
+  padding: 13px 16px; margin-bottom: 14px;
+}
+.download-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; color: #1b68d8; font-weight: 600; }
+.download-card-head .mono { margin-left: auto; font-size: 11px; color: #5b769e; font-weight: 400; }
+.error-box.inline-error { margin: 0 0 14px; }
+.image-empty .link-btn { margin-top: 8px; }
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
   padding: 9px 16px; border-radius: 8px; background: #1e2430; color: #fff; font-size: 12px; z-index: 30;

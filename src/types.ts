@@ -25,6 +25,7 @@ export interface ImageOption {
   play: boolean;
   installed: boolean;
   online: boolean;
+  size?: number;
 }
 
 export interface EnvStatus {

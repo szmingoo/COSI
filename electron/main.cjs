@@ -9,6 +9,7 @@ let pollTimer = null;
 let screenshotTick = 0;
 let screenshotBusy = false;
 let preparing = false;
+let installingImage = false;
 let lastEnvProgress = { stage: '', percent: -1, at: 0 };
 
 function reportEnvProgress(progress) {
@@ -119,8 +120,18 @@ function registerIpc() {
   });
   ipcMain.handle('images:list', async () => sdk.listImages(currentSettings()));
   ipcMain.handle('images:install', async (_e, imageId) => {
-    await sdk.installImage(currentSettings(), imageId, progress => send('image:progress', { imageId, ...progress }));
-    return sdk.listImages(currentSettings());
+    if (installingImage) throw new Error('已有镜像正在下载，请等待完成');
+    installingImage = true;
+    try {
+      await sdk.installImage(currentSettings(), imageId, progress => send('image:progress', { imageId, ...progress }));
+      return sdk.listImages(currentSettings());
+    } finally {
+      installingImage = false;
+    }
+  });
+  ipcMain.handle('images:uninstall', async (_e, imageId) => {
+    if (installingImage) throw new Error('镜像下载中，请稍后再操作');
+    return sdk.uninstallImage(currentSettings(), imageId);
   });
   ipcMain.handle('devices:list', async () => sdk.deviceStatuses(currentSettings()));
   ipcMain.handle('devices:create', async (_e, input) => {

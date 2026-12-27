@@ -200,6 +200,22 @@ function download(url, dest, onProgress, expectedSize = 0) {
   });
 }
 
+// 大文件（系统镜像 1.5GB+）网络波动时自动重试，.part 文件负责断点续传
+async function downloadWithRetry(url, dest, onProgress, expectedSize = 0, retries = 3) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      await download(url, dest, onProgress, expectedSize);
+      return dest;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries) break;
+      await new Promise(resolve => setTimeout(resolve, 1200 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 async function extractZip(zip, dest) {
   ensureDir(dest);
   // Windows 上显式使用系统自带 bsdtar，避免 PATH 中的 GNU tar 把 "C:" 当成远程主机
@@ -321,7 +337,7 @@ async function prepareEnvironment(settings, report = () => {}) {
       report({ stage: 'components', message, percent: 0 });
       const zip = path.join(dataDir(), 'cache', path.basename(arc.url));
       if (!fs.existsSync(zip) || (arc.size && fs.statSync(zip).size !== arc.size)) {
-        await download(arc.url, zip, percent => report({ stage: 'components', message, percent }), arc.size);
+        await downloadWithRetry(arc.url, zip, percent => report({ stage: 'components', message, percent }), arc.size);
       }
       report({ stage: 'components', message: `正在解压 ${pkg}…`, percent: 100 });
       await extractZip(zip, root);
@@ -349,7 +365,9 @@ function parseSysImgXml(xml) {
     const play = tag.includes('playstore');
     const nameMatch = body.match(/<display-name>([\s\S]*?)<\/display-name>/);
     const label = nameMatch ? nameMatch[1].trim() : `Android Automotive ${api}`;
-    items.push({ id, label, api, tag, abi, play });
+    const sizeMatch = body.match(/<size>(\d+)<\/size>/);
+    const size = Number(sizeMatch ? sizeMatch[1] : 0);
+    items.push({ id, label, api, tag, abi, play, size });
   }
   return items;
 }
@@ -368,7 +386,10 @@ async function listImages(settings) {
     try {
       const xml = await fetchText(url);
       online = true;
-      for (const item of parseSysImgXml(xml)) collected.set(item.id, item);
+      for (const item of parseSysImgXml(xml)) {
+        const prev = collected.get(item.id);
+        if (!prev || (!prev.size && item.size)) collected.set(item.id, item);
+      }
     } catch { /* 回退内置清单 */ }
   }
   if (collected.size) {
@@ -456,11 +477,11 @@ async function installImage(settings, imageId, report = () => {}) {
     if (found) break;
   }
   if (!found) throw new Error(`国内镜像中未找到系统镜像：${imageId}`);
-  const message = `正在下载官方系统镜像（国内镜像）…`;
+  const message = '正在下载系统镜像（国内镜像）…';
   report({ message, percent: 0 });
   const zip = path.join(dataDir(), 'cache', path.basename(found.url));
   if (!fs.existsSync(zip) || (found.size && fs.statSync(zip).size !== found.size)) {
-    await download(found.url, zip, percent => report({ message, percent }), found.size);
+    await downloadWithRetry(found.url, zip, percent => report({ message, percent }), found.size);
   }
   const parts = imageId.split(';');
   const target = path.join(sdkRoot(settings), 'system-images', parts[1], parts[2]);
@@ -470,6 +491,16 @@ async function installImage(settings, imageId, report = () => {}) {
   const abiDir = path.join(target, parts[3] || 'x86_64');
   ensureDir(abiDir);
   writePackageXml(abiDir, imageId, found.body);
+}
+
+async function uninstallImage(settings, imageId) {
+  const devices = loadState().devices.filter(d => d.imageId === imageId);
+  if (devices.length) throw new Error(`已有设备使用此镜像（${devices.map(d => d.name).join('、')}），请先删除对应设备`);
+  const parts = String(imageId || '').split(';');
+  if (parts.length !== 4 || !parts[0].startsWith('system-images')) throw new Error('无效的镜像 ID');
+  const abiDir = path.join(sdkRoot(settings), 'system-images', parts[1], parts[2], parts[3]);
+  fs.rmSync(abiDir, { recursive: true, force: true });
+  return listImages(settings);
 }
 
 function isPortFree(port) {
@@ -513,6 +544,8 @@ async function createDevice(settings, input) {
   const api = parts[1] || '';
   const tag = parts[2] || '';
   const abi = parts[3] || 'x86_64';
+  const installedMarker = path.join(sdkRoot(settings), 'system-images', api, tag, abi, 'package.xml');
+  if (!fs.existsSync(installedMarker)) throw new Error('该镜像尚未下载，请先在「镜像」页面下载');
   const env = buildEnv(settings);
   await run(avdmanagerPath(settings), ['create', 'avd', '-n', id, '-k', imageId, '--force'], { env });
   const ini = path.join(avdHome(), `${id}.avd`, 'config.ini');
@@ -649,6 +682,7 @@ module.exports = {
   prepareEnvironment,
   listImages,
   installImage,
+  uninstallImage,
   createDevice,
   startDevice,
   stopDevice,
