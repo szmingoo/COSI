@@ -28,27 +28,12 @@ const RESOLUTIONS = [
   { label: '1280 × 1606（大竖屏）', width: 1280, height: 1606, dpi: 160 },
 ];
 
-function CarThumbnail() {
-  return (
-    <div className="thumb-placeholder">
-      <svg viewBox="0 0 240 140" width="100%" height="100%" aria-hidden="true">
-        <defs>
-          <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1">
-            <stop offset="0" stopColor="#2b3550" />
-            <stop offset="1" stopColor="#161e30" />
-          </linearGradient>
-        </defs>
-        <rect width="240" height="140" fill="url(#bg)" />
-        <rect x="18" y="18" width="204" height="88" rx="7" fill="#111827" stroke="#4b5c82" strokeWidth="2" />
-        <rect x="26" y="27" width="84" height="70" rx="4" fill="#1f2b45" />
-        <rect x="118" y="27" width="96" height="22" rx="4" fill="#25355a" />
-        <rect x="118" y="55" width="44" height="42" rx="4" fill="#223154" />
-        <rect x="168" y="55" width="46" height="42" rx="4" fill="#223154" />
-        <path d="M52 76l8-16 8 16M104 76l8-16 8 16" stroke="#4ee3ff" strokeWidth="2" fill="none" strokeLinecap="round" />
-        <path d="M28 116h184" stroke="#364562" strokeWidth="3" strokeLinecap="round" />
-      </svg>
-    </div>
-  );
+function CarThumbnail({ seed }: { seed: string }) {
+  // 按设备 ID 生成稳定随机色，避免状态轮询时颜色闪烁
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  const hue = hash % 360;
+  return <div className="thumb-placeholder" style={{ background: `hsl(${hue} 45% 80%)` }} />;
 }
 
 export default function App() {
@@ -573,7 +558,7 @@ export default function App() {
                       {batchMode && <input type="checkbox" className="batch-check" checked={checked}
                         onChange={() => toggleSelect(device.id)} aria-label={`选择 ${device.name}`} />}
                       <div className="device-thumb">
-                        <CarThumbnail />
+                        <CarThumbnail seed={device.id} />
                         <span className="thumb-index">#{no}</span>
                       </div>
                       <div className="device-info">
