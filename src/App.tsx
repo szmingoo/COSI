@@ -33,7 +33,36 @@ function CarThumbnail({ seed }: { seed: string }) {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
   const hue = hash % 360;
-  return <div className="thumb-placeholder" style={{ background: `hsl(${hue} 45% 80%)` }} />;
+  const base = `hsl(${hue} 45% 80%)`;
+  const soft = `hsl(${hue} 65% 93%)`;
+  const ink = `hsl(${hue} 38% 38%)`;
+  return (
+    <div className="thumb-placeholder" style={{ background: base }}>
+      <svg viewBox="0 0 240 140" width="100%" height="100%" aria-hidden="true">
+        <circle cx="206" cy="20" r="46" fill={soft} opacity="0.35" />
+        <circle cx="26" cy="126" r="34" fill={ink} opacity="0.06" />
+        <rect x="18" y="16" width="204" height="108" rx="11" fill={soft} opacity="0.5"
+          stroke={ink} strokeOpacity="0.28" strokeWidth="2" />
+        <rect x="28" y="26" width="42" height="24" rx="5" fill={soft} opacity="0.75"
+          stroke={ink} strokeOpacity="0.22" />
+        <rect x="170" y="26" width="42" height="24" rx="5" fill={soft} opacity="0.75"
+          stroke={ink} strokeOpacity="0.22" />
+        <path d="M42 38h14M180 38h14" stroke={ink} strokeOpacity="0.3" strokeWidth="2" strokeLinecap="round" />
+        {/* 车头轮廓 */}
+        <path d="M60 94l7-19c2-6 7-10 14-10h78c7 0 12 4 14 10l7 19z"
+          fill={soft} opacity="0.85" stroke={ink} strokeOpacity="0.55" strokeWidth="2.2" strokeLinejoin="round" />
+        <path d="M78 69l5-10h74l5 10z" fill={ink} opacity="0.14" />
+        <path d="M70 86h100" stroke={ink} strokeOpacity="0.3" strokeWidth="1.8" strokeLinecap="round" />
+        <rect x="66" y="80" width="13" height="5" rx="2.5" fill={ink} opacity="0.35" />
+        <rect x="161" y="80" width="13" height="5" rx="2.5" fill={ink} opacity="0.35" />
+        <circle cx="82" cy="96" r="8" fill={ink} opacity="0.4" />
+        <circle cx="158" cy="96" r="8" fill={ink} opacity="0.4" />
+        {/* 路面 */}
+        <path d="M36 112h168" stroke={ink} strokeOpacity="0.25" strokeWidth="3" strokeLinecap="round" />
+        <path d="M96 112h48" stroke={soft} strokeOpacity="0.9" strokeWidth="3" strokeLinecap="round" />
+      </svg>
+    </div>
+  );
 }
 
 export default function App() {
