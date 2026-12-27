@@ -28,17 +28,7 @@ const RESOLUTIONS = [
   { label: '1280 × 1606（大竖屏）', width: 1280, height: 1606, dpi: 160 },
 ];
 
-function CarThumbnail({ screenshot, running }: { screenshot?: string; running: boolean }) {
-  const [display, setDisplay] = useState('');
-  useEffect(() => {
-    if (!running) { setDisplay(''); return; }
-    // 只在拿到有效新帧时更新，未拿到时保留上一帧，避免刷新闪烁
-    if (screenshot) setDisplay(screenshot);
-  }, [screenshot, running]);
-  if (running && display) {
-    return <img className="thumb-shot" src={`data:image/png;base64,${display}`} alt="实时画面"
-      onError={() => setDisplay('')} />;
-  }
+function CarThumbnail() {
   return (
     <div className="thumb-placeholder">
       <svg viewBox="0 0 240 140" width="100%" height="100%" aria-hidden="true">
@@ -57,7 +47,6 @@ function CarThumbnail({ screenshot, running }: { screenshot?: string; running: b
         <path d="M52 76l8-16 8 16M104 76l8-16 8 16" stroke="#4ee3ff" strokeWidth="2" fill="none" strokeLinecap="round" />
         <path d="M28 116h184" stroke="#364562" strokeWidth="3" strokeLinecap="round" />
       </svg>
-      {!running && <div className="thumb-off"><Play size={20} fill="currentColor" /><span>未开机</span></div>}
     </div>
   );
 }
@@ -451,8 +440,8 @@ export default function App() {
           <div className="menu-wrap">
             <button type="button" className={`menu-btn${menuOpen ? ' active' : ''}`} title="菜单"
               aria-label="菜单" onClick={() => setMenuOpen(v => !v)}>
-              <svg width="24" height="18" viewBox="0 0 24 18" fill="none" aria-hidden="true">
-                <path d="M1 1H23M1 9H23M1 17H23" stroke="currentColor" strokeWidth="2" />
+              <svg width="17" height="12" viewBox="0 0 17 12" fill="none" aria-hidden="true">
+                <path d="M0.75 1H16.25M0.75 6H16.25M0.75 11H16.25" stroke="currentColor" strokeWidth="1.5" />
               </svg>
             </button>
             {menuOpen && (
@@ -584,7 +573,7 @@ export default function App() {
                       {batchMode && <input type="checkbox" className="batch-check" checked={checked}
                         onChange={() => toggleSelect(device.id)} aria-label={`选择 ${device.name}`} />}
                       <div className="device-thumb">
-                        <CarThumbnail screenshot={device.screenshot} running={device.running} />
+                        <CarThumbnail />
                         <span className="thumb-index">#{no}</span>
                       </div>
                       <div className="device-info">

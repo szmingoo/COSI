@@ -731,7 +731,7 @@ function writeAvdFiles(settings, id, input, name, api, tag, abi, abiDir) {
     'hw.dPad': 'no',
     'hw.gps': 'yes',
     'hw.gpu.enabled': 'yes',
-    'hw.gpu.mode': 'auto',
+    'hw.gpu.mode': 'swiftshader_indirect',
     'hw.keyboard': 'yes',
     'hw.keyboard.charmap': 'qwerty2',
     'hw.keyboard.lid': 'false',
@@ -860,7 +860,7 @@ async function startDevice(settings, id) {
     port = await allocatePort(settings, id);
   }
   if (port !== device.adbPort) { device.adbPort = port; saveState(state); }
-  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-no-snapshot-load', '-no-boot-anim'], {
+  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-no-snapshot-load', '-no-boot-anim', '-gpu', 'swiftshader_indirect'], {
     env: buildEnv(settings),
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -983,15 +983,7 @@ async function deviceStatuses(settings) {
   return Promise.all(state.devices.map(async d => {
     const running = Boolean(runningProcess(d.id));
     const adbPort = d.adbPort || 0;
-    let shot = '';
-    if (running) {
-      // 抓不到新帧时沿用上一帧有效截图，避免缩略图闪烁或变破图；从未成功过则显示默认占位图
-      shot = await screenshot(settings, d);
-      if (shot) screenshots.set(d.id, shot);
-      else shot = screenshots.get(d.id) || '';
-    } else {
-      screenshots.delete(d.id);
-    }
+    screenshots.delete(d.id);
     return {
       ...d,
       running,
@@ -999,7 +991,8 @@ async function deviceStatuses(settings) {
       adbTcpPort: adbPort ? adbPort + 1 : 0,
       guestIp: '10.0.2.15',
       hostIp: '10.0.2.2',
-      screenshot: shot,
+      // 不实时抓取 screencap，避免频繁帧缓冲读回拖挂核显下的模拟器；前端固定显示默认车机占位图
+      screenshot: '',
     };
   }));
 }

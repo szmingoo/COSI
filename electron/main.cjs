@@ -7,7 +7,6 @@ const forward = require('./forward.cjs');
 
 let win = null;
 let pollTimer = null;
-let screenshotTick = 0;
 let screenshotBusy = false;
 let preparing = false;
 let installingImage = false;
@@ -34,9 +33,7 @@ async function pushStatus() {
   screenshotBusy = true;
   try {
     const settings = currentSettings();
-    const includeShot = (screenshotTick++ % 2) === 0;
     const devices = await sdk.deviceStatuses(settings);
-    if (!includeShot) devices.forEach(d => { d.screenshot = ''; });
     send('devices:updated', devices);
     const runningIds = new Set(devices.filter(d => d.running).map(d => d.id));
     const stale = forward.listForwards().filter(f => !runningIds.has(f.deviceId));

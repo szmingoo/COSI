@@ -51,7 +51,8 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 
 - 点击设备右侧黑色圆形按钮：未开机为 ▶ 启动，运行中 ■ 停止。
 - 启动时以独立图形窗口打开 AAOS 系统，自动分配 `emulator-5554` 起的偶数 ADB 端口；会同时检测控制台端口与 ADB TCP 端口（`端口 + 1`）是否空闲，避开 MuMuPlayer 等占用 `5555` 的软件，若已分配端口被抢占则启动时自动改分配。
-- 运行中设备左侧缩略图由 `adb exec-out screencap -p` 实时抓取，并校验 PNG 文件头：抓不到有效新帧时沿用上一帧，避免刷新闪烁或显示破图；未开机显示车机占位图。
+- 默认使用 `-gpu swiftshader_indirect` 软件渲染（AVD 的 `hw.gpu.mode` 同为 `swiftshader_indirect`），避免无独立显卡的核显机器出现 OpenGL 渲染线程卡死。
+- 设备左侧缩略图固定显示车机占位图，不实时执行 `adb screencap`，避免频繁帧缓冲读回拖累核显环境下的模拟器稳定性。
 - 停止时仅对 COSI 启动的设备执行 `adb emu kill`，超时后终止模拟器进程，避免误杀占用端口的其他程序。
 - 关闭 COSI 主窗口时会自动停止所有正在运行的设备。
 
