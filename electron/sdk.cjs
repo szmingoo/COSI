@@ -206,12 +206,26 @@ function run(exe, args, options = {}) {
       if (kind === 'out') stdout += text; else stderr += text;
       if (options.onData) options.onData(text, kind);
     };
+    let settled = false;
+    let timer;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    // ADB/模拟器命令无响应时不能让 IPC 永久挂起
+    timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      if (options.allowFailure) finish(resolve, { code: -1, stdout: options.binary ? Buffer.alloc(0) : '', stderr: '执行超时' });
+      else finish(reject, new Error(`${path.basename(exe)} 执行超时`));
+    }, options.timeout ?? 15000);
     if (child.stdout) child.stdout.on('data', c => feed(c, 'out'));
     if (child.stderr) child.stderr.on('data', c => feed(c, 'err'));
-    child.on('error', reject);
+    child.on('error', err => finish(reject, err));
     child.on('close', code => {
-      if (code === 0 || options.allowFailure) resolve({ code, stdout: options.binary ? Buffer.concat(stdout) : stdout, stderr });
-      else reject(new Error((stderr || stdout || `${path.basename(exe)} 退出码 ${code}`).trim().slice(-1500)));
+      if (code === 0 || options.allowFailure) finish(resolve, { code, stdout: options.binary ? Buffer.concat(stdout) : stdout, stderr });
+      else finish(reject, new Error((stderr || stdout || `${path.basename(exe)} 退出码 ${code}`).trim().slice(-1500)));
     });
   });
 }
@@ -863,7 +877,7 @@ async function stopDevice(settings, id) {
   const child = runningProcess(id);
   // 仅当该设备确实由 COSI 启动时才发送 emu kill，避免端口被其他软件占用时误发命令
   if (child && device && device.adbPort && fs.existsSync(adb)) {
-    await run(adb, ['-s', `emulator-${device.adbPort}`, 'emu', 'kill'], { allowFailure: true });
+    await run(adb, ['-s', `emulator-${device.adbPort}`, 'emu', 'kill'], { allowFailure: true, timeout: 4000 });
   }
   if (child) {
     const pid = child.pid;
@@ -874,10 +888,9 @@ async function stopDevice(settings, id) {
       }, 2500);
       child.once('close', () => { clearTimeout(timer); resolve(); });
     });
-    if (runningProcess(id)) {
-      await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { allowFailure: true });
-      processes.delete(id);
-    }
+    // emulator.exe 可能先退出而遗留 qemu-system-x86_64 子进程，始终按进程树清理
+    await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { allowFailure: true, timeout: 5000 });
+    processes.delete(id);
   }
   return { stopped: true };
 }
@@ -888,6 +901,7 @@ async function screenshot(settings, device) {
   const result = await run(adb, ['-s', `emulator-${device.adbPort}`, 'exec-out', 'screencap', '-p'], {
     allowFailure: true,
     binary: true,
+    timeout: 5000,
   });
   if (result.code === 0 && Buffer.isBuffer(result.stdout) && result.stdout.length > 100) {
     // 校验 PNG 文件头，避免端口冲突时抓到别的设备/错误文本导致前端显示破图

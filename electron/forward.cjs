@@ -106,8 +106,14 @@ async function startForward(sdk, deviceId, options = {}) {
     lanPort = await findFreePort(guestPort === 5555 ? 15555 : 18080, 19999);
   }
 
+  const sockets = new Set();
   const server = net.createServer(socket => {
+    sockets.add(socket);
     const upstream = net.connect(localPort, '127.0.0.1');
+    sockets.add(upstream);
+    const cleanup = () => { sockets.delete(socket); sockets.delete(upstream); };
+    socket.on('close', () => { cleanup(); upstream.destroy(); });
+    upstream.on('close', () => { cleanup(); socket.destroy(); });
     socket.on('error', () => upstream.destroy());
     upstream.on('error', () => socket.destroy());
     socket.pipe(upstream);
@@ -134,6 +140,7 @@ async function startForward(sdk, deviceId, options = {}) {
     localPort,
     adbForwardAdded,
     server,
+    sockets,
     settings: state.settings,
   };
   forwards.set(key, entry);
@@ -144,7 +151,14 @@ async function stopForward(sdk, id) {
   for (const [key, entry] of forwards.entries()) {
     if (entry.id !== id) continue;
     forwards.delete(key);
-    await new Promise(resolve => entry.server.close(() => resolve()));
+    // 主动断开所有中继连接（ADB 局域网连接是长连接），否则 server.close 会一直等待导致「停止设备」卡死
+    for (const socket of entry.sockets) socket.destroy();
+    await new Promise(resolve => {
+      let settled = false;
+      const finish = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
+      const timer = setTimeout(finish, 1000);
+      try { entry.server.close(finish); } catch { finish(); }
+    });
     if (entry.adbForwardAdded) {
       await sdk.run(sdk.adbPath(entry.settings), ['forward', '--remove', `tcp:${entry.localPort}`], { allowFailure: true }).catch(() => {});
     }

@@ -168,7 +168,7 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle('devices:stop', async (_e, id) => {
-    await forward.stopDeviceForwards(sdk, id);
+    await forward.stopDeviceForwards(sdk, id).catch(() => {});
     pushForwards();
     const result = await sdk.stopDevice(currentSettings(), id);
     await pushStatus();
