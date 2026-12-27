@@ -397,7 +397,7 @@ export default function App() {
               {searchOpen && devices.length > 0 && <div className="search-popover">
                 <div className="search-box">
                   <Search size={15} />
-                  <input autoFocus type="search" placeholder="输入安卓设备名称或编号" value={search}
+                  <input autoFocus type="search" placeholder="输入设备名称" value={search}
                     onChange={e => setSearch(e.target.value)} />
                   <button type="button" className="search-clear" aria-label="关闭搜索"
                     onClick={() => { setSearch(''); setSearchOpen(false); }}><X size={16} /></button>
