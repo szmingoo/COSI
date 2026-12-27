@@ -102,6 +102,7 @@ export default function App() {
     void api.devices().then(list => { if (Array.isArray(list)) setDevices(list); }).catch(() => {});
     void api.settings().then(setSettings).catch(() => {});
     void refreshImages();
+    api.ready();
     return () => { off1(); off2(); off3(); off4(); off5(); };
   }, [refreshEnv, refreshImages]);
 
@@ -222,7 +223,7 @@ export default function App() {
                     {envError && <button type="button" className="btn btn-sm" onClick={() => void handlePrepare()}>重试</button>}
                   </div>
                   {envProgress && <div className="progress"><div style={{ width: `${envProgress.percent}%` }} /></div>}
-                  <p className="muted">将自动下载 Microsoft OpenJDK 21、Android SDK command-line tools、emulator 与 platform-tools（约 1 GB，仅首次）。</p>
+                  <p className="muted">将从国内镜像自动下载 OpenJDK 21、Android SDK command-line tools、emulator 与 platform-tools（约 820 MB，仅首次，支持断点续传）。</p>
                 </div>
               )}
 

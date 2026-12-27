@@ -11,7 +11,7 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 | 项目 | 要求 |
 | --- | --- |
 | 操作系统 | Windows 10 / 11 x64 |
-| 网络 | 首次启动与下载镜像需联网（访问 dl.google.com、aka.ms） |
+| 网络 | 首次启动与下载镜像需联网（默认使用腾讯云 Android SDK 镜像、清华 Adoptium JDK 镜像） |
 | 虚拟化 | 建议开启 Windows 虚拟机平台（WHPX）或 Intel HAXM，BIOS 中开启 VT-x/AMD-V |
 | 磁盘空间 | 工具链约 2 GB，每个系统镜像约 1~2 GB，AVD 数据另需空间 |
 | 内存 | 建议 8 GB 及以上 |
@@ -19,12 +19,12 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 ## 安装与首次启动
 
 1. 运行 `COSI-Setup-1.0.0.exe`，按提示安装（默认安装到当前用户目录，可自定义）。
-2. 首次启动时会自动准备环境并显示进度：
-   - Microsoft OpenJDK 21（约 202 MB）
-   - Android SDK command-line tools 24.0（约 148 MB）
-   - `emulator` 与 `platform-tools`（含 ADB）
+2. 首次启动时会自动从国内镜像下载并显示进度（支持断点续传）：
+   - Temurin OpenJDK 21（清华镜像，约 205 MB）
+   - Android SDK command-line tools 24.0（腾讯云镜像，约 148 MB）
+   - `emulator`（约 457 MB）与 `platform-tools`（含 ADB，约 8 MB）
    - 自动接受 SDK 许可证并写入 `licenses` 目录
-3. 环境就绪后即可新建设备。整个过程仅首次需要，约 1 GB 下载量。
+3. 环境就绪后即可新建设备。整个过程仅首次需要，约 820 MB 下载量；AAOS 系统镜像同样从腾讯云镜像下载（单个约 1.5 GB）。
 
 > 如本机已安装 Android Studio / JDK 21，可在「设置」页填写已有 SDK 与 JDK 路径，跳过下载直接复用。
 
@@ -90,7 +90,7 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 在 Windows 功能中启用「Hyper-V」「Windows 虚拟机监控程序平台」「虚拟机平台」，并确认 BIOS 已开启 CPU 虚拟化；重启后重试。
 
 **Q：镜像下载慢或失败？**
-COSI 使用 Google 官方源下载；请保证网络可访问 `dl.google.com` 与 `aka.ms`。因网络中断失败时，可在「新建设备」中重新点击创建，已下载的安装包会复用缓存。
+COSI 默认走国内镜像（`mirrors.cloud.tencent.com/AndroidSDK`、`mirrors.tuna.tsinghua.edu.cn/Adoptium`），无需代理；支持断点续传，中断后重试会接着已下载部分继续，已完成的 zip 会复用缓存。若在「设置」中指定了自定义 SDK/JDK 路径，则会直接复用本机已有环境。
 
 **Q：能否用 ADB 连接 COSI 里的车机？**
 可以。设备运行后通过 `adb connect 127.0.0.1:<adb端口+1>` 或直接对 `emulator-<端口>` 执行 ADB 命令，例如 `adb -s emulator-5554 shell getprop ro.build.version.release`。注意 AAOS 模拟器是纯软件镜像，没有真实车机的 USB VID。

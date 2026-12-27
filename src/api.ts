@@ -4,6 +4,7 @@ const invoke = <T>(channel: string, ...args: unknown[]) => window.cosi.invoke(ch
 const on = <T>(channel: string, handler: (payload: T) => void) => window.cosi.on(channel, payload => handler(payload as T));
 
 export const api = {
+  ready: () => window.cosi.emit('app:renderer-ready'),
   minimize: () => invoke<void>('app:minimize'),
   close: () => invoke<void>('app:close'),
   envStatus: () => invoke<EnvStatus>('env:status'),

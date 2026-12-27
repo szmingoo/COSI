@@ -8,12 +8,16 @@ const https = require('https');
 const net = require('net');
 const { spawn } = require('child_process');
 
-const CMDLINE_TOOLS_URL = 'https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip';
-const JDK_URL = 'https://aka.ms/download-jdk/microsoft-jdk-21-windows-x64.zip';
+// 默认使用国内镜像（腾讯云 Android SDK 镜像 + 清华 Adoptium JDK 镜像）
+const REPO_BASE = 'https://mirrors.cloud.tencent.com/AndroidSDK';
+const SYS_IMG_BASE = `${REPO_BASE}/sys-img/android-automotive`;
+const CMDLINE_TOOLS_URL = `${REPO_BASE}/commandlinetools-win-17093898_latest.zip`;
+const JDK_URL = 'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/x64/windows/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip';
+const REPO_XML = `${REPO_BASE}/repository2-3.xml`;
 const SYS_IMG_REPOS = [
-  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-3.xml',
-  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-2.xml',
-  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-1.xml',
+  `${SYS_IMG_BASE}/sys-img2-3.xml`,
+  `${SYS_IMG_BASE}/sys-img2-2.xml`,
+  `${SYS_IMG_BASE}/sys-img2-1.xml`,
 ];
 
 // 内置官方 AAOS 镜像清单（网络不可用时回退）
@@ -48,7 +52,7 @@ function stateFile() {
 }
 
 function defaultSettings() {
-  return { sdkRoot: '', javaHome: '', repoBase: 'https://dl.google.com/android/repository' };
+  return { sdkRoot: '', javaHome: '', repoBase: REPO_BASE };
 }
 
 function loadState() {
@@ -139,42 +143,70 @@ function run(exe, args, options = {}) {
   });
 }
 
-function download(url, dest, onProgress) {
+function download(url, dest, onProgress, expectedSize = 0) {
   return new Promise((resolve, reject) => {
     ensureDir(path.dirname(dest));
     const tmp = dest + '.part';
+    const existing = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0;
+    const resume = expectedSize > 0 && existing > 0 && existing < expectedSize;
+    const headers = { 'User-Agent': 'COSI/1.0' };
+    if (resume) headers.Range = `bytes=${existing}-`;
     const request = url.startsWith('https:') ? https : http;
-    const req = request.get(url, { headers: { 'User-Agent': 'COSI/1.0' }, timeout: 30000 }, res => {
+    let settled = false;
+    const fail = err => { if (!settled) { settled = true; reject(err); } };
+    const req = request.get(url, { headers, timeout: 30000 }, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return download(new URL(res.headers.location, url).toString(), dest, onProgress).then(resolve, reject);
+        return download(new URL(res.headers.location, url).toString(), dest, onProgress, expectedSize).then(resolve, fail);
       }
-      if (res.statusCode !== 200) {
+      if (res.statusCode === 416 && resume) {
         res.resume();
-        return reject(new Error(`下载失败 HTTP ${res.statusCode}: ${url}`));
+        fs.rmSync(tmp, { force: true });
+        return download(url, dest, onProgress, expectedSize).then(resolve, fail);
       }
-      const total = Number(res.headers['content-length'] || 0);
-      let done = 0;
-      const file = fs.createWriteStream(tmp);
+      if (res.statusCode !== 200 && res.statusCode !== 206) {
+        res.resume();
+        return fail(new Error(`下载失败 HTTP ${res.statusCode}: ${url}`));
+      }
+      const append = res.statusCode === 206 && resume;
+      const base = append ? existing : 0;
+      const rangeTotal = Number((res.headers['content-range'] || '').split('/').pop() || 0);
+      const total = rangeTotal || Number(res.headers['content-length'] || 0) + base || expectedSize;
+      let done = base;
+      const file = fs.createWriteStream(tmp, { flags: append ? 'a' : 'w' });
       res.on('data', chunk => {
         done += chunk.length;
         if (onProgress) onProgress(total ? Math.min(100, Math.round(done / total * 100)) : 0, done, total);
       });
       res.pipe(file);
       file.on('finish', () => file.close(() => {
-        try { fs.renameSync(tmp, dest); resolve(dest); }
-        catch (err) { reject(err); }
+        if (settled) return;
+        try {
+          const size = fs.statSync(tmp).size;
+          if (expectedSize && size !== expectedSize) {
+            fs.rmSync(tmp, { force: true });
+            return fail(new Error(`下载文件不完整: ${path.basename(dest)}（${size}/${expectedSize}）`));
+          }
+          fs.renameSync(tmp, dest);
+          settled = true;
+          resolve(dest);
+        } catch (err) { fail(err); }
       }));
-      file.on('error', err => { file.destroy(); reject(err); });
+      file.on('error', err => { file.destroy(); fail(err); });
+      res.on('error', fail);
     });
     req.on('timeout', () => req.destroy(new Error(`下载超时: ${url}`)));
-    req.on('error', reject);
+    req.on('error', fail);
   });
 }
 
 async function extractZip(zip, dest) {
   ensureDir(dest);
-  await run('tar', ['-xf', zip, '-C', dest]);
+  // Windows 上显式使用系统自带 bsdtar，避免 PATH 中的 GNU tar 把 "C:" 当成远程主机
+  const tarExe = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    : 'tar';
+  await run(tarExe, ['-xf', zip, '-C', dest]);
 }
 
 function locateJdk(dir) {
@@ -281,14 +313,19 @@ async function prepareEnvironment(settings, report = () => {}) {
   if (!fs.existsSync(emulatorPath(settings))) missing.push('emulator');
   if (!fs.existsSync(adbPath(settings))) missing.push('platform-tools');
   if (missing.length) {
-    report({ stage: 'components', message: `正在安装 ${missing.join('、')}…`, percent: 0 });
-    await run(sdkmanagerPath(settings), missing, {
-      env,
-      onData(text) {
-        const percent = parsedPercent(text);
-        if (percent !== null) report({ stage: 'components', message: `正在安装 ${missing.join('、')}…`, percent });
-      },
-    });
+    const repoXml = await fetchText(REPO_XML);
+    for (const pkg of missing) {
+      const arc = findWindowsArchive(repoXml, pkg);
+      if (!arc) throw new Error(`国内镜像中未找到 ${pkg} 的 Windows 安装包`);
+      const message = `正在下载 ${pkg}（国内镜像）…`;
+      report({ stage: 'components', message, percent: 0 });
+      const zip = path.join(dataDir(), 'cache', path.basename(arc.url));
+      if (!fs.existsSync(zip) || (arc.size && fs.statSync(zip).size !== arc.size)) {
+        await download(arc.url, zip, percent => report({ stage: 'components', message, percent }), arc.size);
+      }
+      report({ stage: 'components', message: `正在解压 ${pkg}…`, percent: 100 });
+      await extractZip(zip, root);
+    }
   }
   report({ stage: 'done', message: '环境已就绪', percent: 100 });
   return environmentStatus(settings);
@@ -366,14 +403,73 @@ function fetchText(url) {
   });
 }
 
+function remotePackages(xml, packageId) {
+  const escaped = packageId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pathReg = new RegExp(`\\bpath="${escaped}"`);
+  const pkgReg = /<remotePackage\b([^>]*)>([\s\S]*?)<\/remotePackage>/g;
+  const result = [];
+  let match;
+  while ((match = pkgReg.exec(xml))) {
+    if (!pathReg.test(match[1])) continue;
+    const body = match[2];
+    const channel = Number((body.match(/<channelRef ref="channel-(\d+)"/) || [])[1] || 0);
+    result.push({ body, channel });
+  }
+  return result.sort((a, b) => a.channel - b.channel);
+}
+
+function findWindowsArchive(xml, pkgPath) {
+  for (const pkg of remotePackages(xml, pkgPath)) {
+    const archiveReg = /<archive>([\s\S]*?)<\/archive>/g;
+    let match;
+    while ((match = archiveReg.exec(pkg.body))) {
+      if (!match[1].includes('<host-os>windows</host-os>')) continue;
+      const url = (match[1].match(/<url>([^<]*)<\/url>/) || [])[1];
+      const size = Number((match[1].match(/<size>(\d+)<\/size>/) || [])[1] || 0);
+      if (url) return { url: `${REPO_BASE}/${url}`, size, channel: pkg.channel };
+    }
+  }
+  return null;
+}
+
+function findSystemImageArchive(xml, imageId) {
+  for (const pkg of remotePackages(xml, imageId)) {
+    const url = (pkg.body.match(/<url>([^<]*)<\/url>/) || [])[1];
+    const size = Number((pkg.body.match(/<size>(\d+)<\/size>/) || [])[1] || 0);
+    if (url) return { url: `${SYS_IMG_BASE}/${url}`, size, body: pkg.body, channel: pkg.channel };
+  }
+  return null;
+}
+
+function writePackageXml(dir, imageId, body) {
+  const text = `<?xml version="1.0" encoding="UTF-8"?>\n<package>\n  <path>${imageId}</path>\n${body.trim()}\n</package>\n`;
+  fs.writeFileSync(path.join(dir, 'package.xml'), text, 'utf8');
+}
+
 async function installImage(settings, imageId, report = () => {}) {
-  await run(sdkmanagerPath(settings), [imageId], {
-    env: buildEnv(settings),
-    onData(text) {
-      const percent = parsedPercent(text);
-      if (percent !== null) report({ message: `正在下载安装系统镜像 ${imageId}…`, percent });
-    },
-  });
+  let found = null;
+  for (const url of SYS_IMG_REPOS) {
+    try {
+      const xml = await fetchText(url);
+      found = findSystemImageArchive(xml, imageId);
+    } catch { /* 尝试下一个镜像清单 */ }
+    if (found) break;
+  }
+  if (!found) throw new Error(`国内镜像中未找到系统镜像：${imageId}`);
+  const message = `正在下载官方系统镜像（国内镜像）…`;
+  report({ message, percent: 0 });
+  const zip = path.join(dataDir(), 'cache', path.basename(found.url));
+  if (!fs.existsSync(zip) || (found.size && fs.statSync(zip).size !== found.size)) {
+    await download(found.url, zip, percent => report({ message, percent }), found.size);
+  }
+  const parts = imageId.split(';');
+  const target = path.join(sdkRoot(settings), 'system-images', parts[1], parts[2]);
+  ensureDir(target);
+  report({ message: '正在解压系统镜像…', percent: 100 });
+  await extractZip(zip, target);
+  const abiDir = path.join(target, parts[3] || 'x86_64');
+  ensureDir(abiDir);
+  writePackageXml(abiDir, imageId, found.body);
 }
 
 function isPortFree(port) {

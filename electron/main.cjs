@@ -9,6 +9,15 @@ let pollTimer = null;
 let screenshotTick = 0;
 let screenshotBusy = false;
 let preparing = false;
+let lastEnvProgress = { stage: '', percent: -1, at: 0 };
+
+function reportEnvProgress(progress) {
+  const now = Date.now();
+  if (progress.percent !== 100 && now - lastEnvProgress.at < 100) return;
+  if (progress.stage === lastEnvProgress.stage && progress.percent === lastEnvProgress.percent && now - lastEnvProgress.at < 300) return;
+  lastEnvProgress = { stage: progress.stage, percent: progress.percent, at: now };
+  send('env:progress', progress);
+}
 
 function currentSettings() {
   return sdk.loadState().settings;
@@ -51,7 +60,7 @@ async function ensureEnvironment(auto = false) {
   if (auto) {
     preparing = true;
     try {
-      await sdk.prepareEnvironment(settings, progress => send('env:progress', progress));
+      await sdk.prepareEnvironment(settings, progress => reportEnvProgress(progress));
       const ready = await sdk.environmentStatus(currentSettings());
       send('env:status', ready);
       return ready;
@@ -100,7 +109,7 @@ function registerIpc() {
   ipcMain.handle('env:prepare', async () => {
     preparing = true;
     try {
-      await sdk.prepareEnvironment(currentSettings(), progress => send('env:progress', progress));
+      await sdk.prepareEnvironment(currentSettings(), progress => reportEnvProgress(progress));
       const ready = await sdk.environmentStatus(currentSettings());
       send('env:status', ready);
       return ready;
@@ -145,7 +154,15 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   registerIpc();
+  // 等渲染进程挂载 IPC 监听后再推送环境进度/错误，避免首帧前的事件丢失导致界面一直转圈
+  const rendererReady = new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    ipcMain.once('app:renderer-ready', finish);
+    setTimeout(finish, 4000);
+  });
   createWindow();
+  await rendererReady;
   startPolling();
   try {
     await ensureEnvironment(true);

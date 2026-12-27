@@ -62,6 +62,7 @@ declare global {
   interface Window {
     cosi: {
       invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+      emit: (channel: string) => void;
       on: (channel: string, handler: (payload: unknown) => void) => () => void;
     };
   }
