@@ -48,9 +48,9 @@ button { cursor: pointer; }
 }
 .titlebar-actions button:hover { background: #e5e5e5; }
 .titlebar-actions button.close:hover { background: #ffe9ec; color: #e5484d; }
-.titlebar-divider { width: 1px; height: 26px; flex: none; background: #dddddd; margin: 0 6px; }
+.titlebar-divider { width: 1px; height: 26px; flex: none; background: #dddddd; margin: 0 18px 0 13px; }
 .menu-wrap { position: relative; display: flex; align-items: center; }
-.menu-btn { margin-right: 2px; }
+.menu-btn { margin-right: 6px; }
 .menu-btn:hover, .menu-btn.active { background: #e5e5e5; }
 .titlebar-menu {
   position: absolute; top: 42px; right: 0; width: 132px; padding: 5px;
