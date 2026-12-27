@@ -51,6 +51,19 @@ function stateFile() {
   return path.join(dataDir(), 'state.json');
 }
 
+// 关键启停/端口事件写入本地日志，便于排查重复启动或状态漂移
+function logLine(message) {
+  try {
+    const file = path.join(dataDir(), 'cosi.log');
+    let text = '';
+    if (fs.existsSync(file)) {
+      text = fs.readFileSync(file, 'utf8');
+      if (text.length > 180000) text = text.slice(-120000);
+    }
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+  } catch { /* ignore */ }
+}
+
 function defaultSettings() {
   return {
     sdkRoot: '',
@@ -835,24 +848,111 @@ async function updateDevice(settings, id, input) {
 
 const processes = new Map();
 const screenshots = new Map();
+const externalNoted = new Map();
+let procScan = { at: 0, list: [], portOwners: new Map() };
+
+// 扫描系统里的 Android Emulator 进程与 ADB 端口监听，避免 COSI 重启或子进程记录失效后误判「未开机」
+async function scanEmulatorProcesses(force = false) {
+  const now = Date.now();
+  if (!force && now - procScan.at < 2500) return procScan.list;
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = `$procs = @(Get-CimInstance Win32_Process -Filter "Name='emulator.exe' OR Name='qemu-system-x86_64.exe'" | Select-Object ProcessId,ParentProcessId,Name,CommandLine); ` +
+    `$conns = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 5554 -and $_.LocalPort -le 5681 } | Select-Object LocalPort,OwningProcess); ` +
+    `[pscustomobject]@{ procs = $procs; conns = $conns } | ConvertTo-Json -Compress -Depth 5`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  try {
+    const { stdout } = await run(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 8000 });
+    const data = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim() || '{}');
+    let rows = data && data.procs ? data.procs : [];
+    if (!Array.isArray(rows)) rows = [rows];
+    let conns = data && data.conns ? data.conns : [];
+    if (!Array.isArray(conns)) conns = [conns];
+    const list = rows.filter(r => r && r.CommandLine && /-avd\s+(\S+)/i.test(r.CommandLine)).map(r => ({
+      pid: Number(r.ProcessId),
+      ppid: Number(r.ParentProcessId),
+      name: String(r.Name || '').toLowerCase(),
+      avd: (r.CommandLine.match(/-avd\s+(\S+)/i) || [])[1],
+      port: Number((r.CommandLine.match(/-port\s+(\d+)/i) || [])[1]) || 0,
+    })).filter(p => p.avd && p.avd.startsWith('cosi_'));
+    const portOwners = new Map();
+    for (const c of conns) {
+      const port = Number(c.LocalPort);
+      const pid = Number(c.OwningProcess);
+      if (port && pid) portOwners.set(port, [...new Set([...(portOwners.get(port) || []), pid])]);
+    }
+    procScan = { at: now, list, portOwners };
+  } catch {
+    // 扫描失败时沿用上一次结果，避免状态抖动
+  }
+  return procScan.list;
+}
+
+function isCosiEmulatorPid(pid) {
+  return procScan.list.some(p => p.pid === Number(pid));
+}
+
+// 只清理占用目标端口且属于 COSI 模拟器的进程，避免误杀 MuMu 等第三方软件
+async function killCosiPortProcesses(ports, label) {
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  const killed = new Set();
+  for (const port of ports) {
+    for (const pid of procScan.portOwners.get(port) || []) {
+      if (!isCosiEmulatorPid(pid)) continue;
+      await run(taskkill, ['/PID', String(pid), '/T', '/F'], { allowFailure: true, timeout: 5000 });
+      killed.add(pid);
+      logLine(`${label}: killed port ${port} owner pid ${pid}`);
+    }
+  }
+  return killed;
+}
 
 function runningProcess(id) {
   const child = processes.get(id);
   if (child && child.exitCode === null && !child.killed) return child;
+  const ext = procScan.list.find(p => p.avd === id);
+  if (ext) return { pid: ext.pid, port: ext.port, external: true, exitCode: null, killed: false };
   return null;
 }
 
 function runningProcesses() {
-  return [...processes.entries()]
+  const result = [...processes.entries()]
     .filter(([, child]) => child && child.exitCode === null && !child.killed)
-    .map(([id, child]) => ({ id, pid: child.pid }));
+    .map(([id, child]) => ({ id, pid: child.pid, port: (procScan.list.find(p => p.avd === id) || {}).port || 0 }));
+  const seen = new Set(result.map(r => r.id));
+  for (const p of procScan.list) {
+    if (p.name !== 'emulator.exe' || seen.has(p.avd)) continue;
+    result.push({ id: p.avd, pid: p.pid, port: p.port });
+    seen.add(p.avd);
+  }
+  return result;
 }
 
 async function startDevice(settings, id) {
+  await scanEmulatorProcesses(true);
   const state = await reconcileDevices(settings);
+  let portChanged = false;
+  for (const d of state.devices) {
+    const p = procScan.list.find(x => x.avd === d.id && x.name === 'emulator.exe');
+    if (p && p.port && p.port !== d.adbPort) { d.adbPort = p.port; portChanged = true; }
+  }
+  if (portChanged) saveState(state);
   const device = state.devices.find(d => d.id === id);
   if (!device) throw new Error('设备不存在');
-  if (runningProcess(id)) return { started: true, already: true };
+  if (runningProcess(id)) {
+    const p = procScan.list.find(x => x.avd === id && x.name === 'emulator.exe') || procScan.list.find(x => x.avd === id);
+    if (p && p.port && p.port !== device.adbPort) {
+      logLine(`startDevice reuse: ${id} port ${device.adbPort} -> ${p.port}`);
+      device.adbPort = p.port; saveState(state);
+    } else {
+      logLine(`startDevice reuse: ${id} port ${device.adbPort}`);
+    }
+    return { started: true, already: true, adbPort: (p && p.port) || device.adbPort };
+  }
+  // 启动前检查目标端口：若被 COSI 残留模拟器占用则先杀掉，避免端口漂移或同 AVD 双开
+  if (device.adbPort) {
+    const cleaned = await killCosiPortProcesses([device.adbPort, device.adbPort + 1], 'startDevice precheck');
+    if (cleaned.size) await scanEmulatorProcesses(true);
+  }
   if (!fs.existsSync(emulatorPath(settings))) throw new Error('模拟器组件尚未安装，请先完成环境准备');
   let port = device.adbPort;
   // 已有端口若被其他软件（如 MuMuPlayer 占用 5555）抢占，启动时自动改分配空闲端口
@@ -872,20 +972,24 @@ async function startDevice(settings, id) {
   child.on('error', () => processes.delete(id));
   child.on('close', () => processes.delete(id));
   processes.set(id, child);
+  logLine(`startDevice spawn: ${id} pid ${child.pid} port ${port}`);
   return { started: true, adbPort: port };
 }
 
 async function stopDevice(settings, id) {
   screenshots.delete(id);
+  await scanEmulatorProcesses(true);
   const state = loadState();
   const device = state.devices.find(d => d.id === id);
   const adb = adbPath(settings);
   const child = runningProcess(id);
+  const matched = procScan.list.filter(p => p.avd === id);
+  const actualPort = (matched.find(p => p.name === 'emulator.exe') || matched[0])?.port || device?.adbPort || 0;
   // 仅当该设备确实由 COSI 启动时才发送 emu kill，避免端口被其他软件占用时误发命令
-  if (child && device && device.adbPort && fs.existsSync(adb)) {
-    await run(adb, ['-s', `emulator-${device.adbPort}`, 'emu', 'kill'], { allowFailure: true, timeout: 4000 });
+  if (child && actualPort && fs.existsSync(adb)) {
+    await run(adb, ['-s', `emulator-${actualPort}`, 'emu', 'kill'], { allowFailure: true, timeout: 4000 });
   }
-  if (child) {
+  if (child && typeof child.once === 'function' && child.pid) {
     const pid = child.pid;
     await new Promise(resolve => {
       const timer = setTimeout(() => {
@@ -894,10 +998,22 @@ async function stopDevice(settings, id) {
       }, 2500);
       child.once('close', () => { clearTimeout(timer); resolve(); });
     });
-    // emulator.exe 可能先退出而遗留 qemu-system-x86_64 子进程，始终按进程树清理
-    await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { allowFailure: true, timeout: 5000 });
-    processes.delete(id);
   }
+  // emulator.exe 可能先退出而遗留 qemu-system-x86_64 子进程；同时清理同 AVD 的重复实例与占用端口的 COSI 进程
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  const pids = new Set(matched.map(p => p.pid));
+  if (child && child.pid) pids.add(child.pid);
+  const ports = new Set();
+  if (device && device.adbPort) { ports.add(device.adbPort); ports.add(device.adbPort + 1); }
+  if (actualPort) { ports.add(actualPort); ports.add(actualPort + 1); }
+  const portKilled = await killCosiPortProcesses([...ports], 'stopDevice port cleanup');
+  for (const pid of portKilled) pids.add(pid);
+  for (const pid of pids) {
+    if (portKilled.has(pid)) continue;
+    await run(taskkill, ['/PID', String(pid), '/T', '/F'], { allowFailure: true, timeout: 5000 });
+  }
+  logLine(`stopDevice: ${id} port ${actualPort} killed ${[...pids].join(',') || 'none'}`);
+  processes.delete(id);
   return { stopped: true };
 }
 
@@ -979,10 +1095,25 @@ async function reconcileDevices(settings) {
 
 async function deviceStatuses(settings) {
   await reconcileDevices(settings);
+  await scanEmulatorProcesses();
   const state = loadState();
+  let changed = false;
+  for (const d of state.devices) {
+    const p = procScan.list.find(x => x.avd === d.id && x.name === 'emulator.exe');
+    if (p && p.port && p.port !== d.adbPort) {
+      logLine(`port corrected: ${d.name} (${d.id}) ${d.adbPort} -> ${p.port}`);
+      d.adbPort = p.port; changed = true;
+    }
+  }
+  if (changed) saveState(state);
   return Promise.all(state.devices.map(async d => {
+    const p = procScan.list.find(x => x.avd === d.id && x.name === 'emulator.exe');
     const running = Boolean(runningProcess(d.id));
-    const adbPort = d.adbPort || 0;
+    const adbPort = (p && p.port) || d.adbPort || 0;
+    if (running && !processes.has(d.id) && Date.now() - (externalNoted.get(d.id) || 0) > 30000) {
+      externalNoted.set(d.id, Date.now());
+      logLine(`external running detected: ${d.name} (${d.id}) port ${adbPort} pid ${p ? p.pid : 0}`);
+    }
     screenshots.delete(d.id);
     return {
       ...d,
@@ -1012,6 +1143,7 @@ module.exports = {
   dataDir,
   loadState,
   saveState,
+  logLine,
   defaultSettings,
   sdkRoot,
   cmdlineToolsDir,
@@ -1037,4 +1169,6 @@ module.exports = {
   deleteDevice,
   runningProcess,
   runningProcesses,
+  scanEmulatorProcesses,
+  emulatorPortOwners: () => procScan.portOwners,
 };

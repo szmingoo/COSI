@@ -68,10 +68,17 @@ function listForwards(deviceId) {
 }
 
 async function startForward(sdk, deviceId, options = {}) {
-  const state = sdk.loadState();
+  if (sdk.scanEmulatorProcesses) await sdk.scanEmulatorProcesses(true);
+  let state = sdk.loadState();
   const device = state.devices.find(d => d.id === deviceId);
   if (!device) throw new Error('设备不存在');
   if (!sdk.runningProcess(deviceId)) throw new Error('请先启动设备再配置端口转发');
+  const running = sdk.runningProcesses().find(r => r.id === deviceId);
+  if (running && running.port && running.port !== device.adbPort) {
+    device.adbPort = running.port;
+    state.devices.forEach(d => { if (d.id === deviceId) d.adbPort = running.port; });
+    sdk.saveState(state);
+  }
   const adbPort = Number(device.adbPort || 0);
   if (!adbPort) throw new Error('设备未分配 ADB 端口，请重启设备');
 
@@ -144,13 +151,32 @@ async function startForward(sdk, deviceId, options = {}) {
     settings: state.settings,
   };
   forwards.set(key, entry);
+  // 记住用户配置的局域网端口，设备重启后自动恢复；不持久化运行态
+  const cfgState = sdk.loadState();
+  const cfgs = cfgState.forwardConfigs || {};
+  const list = cfgs[deviceId] || [];
+  const idx = list.findIndex(x => x.guestPort === guestPort);
+  if (idx >= 0) list[idx] = { guestPort, lanPort };
+  else list.push({ guestPort, lanPort });
+  cfgs[deviceId] = list;
+  cfgState.forwardConfigs = cfgs;
+  sdk.saveState(cfgState);
   return forwardInfo(entry);
 }
 
-async function stopForward(sdk, id) {
+async function stopForward(sdk, id, keepConfig = false) {
   for (const [key, entry] of forwards.entries()) {
     if (entry.id !== id) continue;
     forwards.delete(key);
+    if (!keepConfig) {
+      const cfgState = sdk.loadState();
+      const cfgs = cfgState.forwardConfigs || {};
+      const list = cfgs[entry.deviceId] || [];
+      cfgs[entry.deviceId] = list.filter(x => !(x.guestPort === entry.guestPort && x.lanPort === entry.lanPort));
+      if (!cfgs[entry.deviceId].length) delete cfgs[entry.deviceId];
+      cfgState.forwardConfigs = cfgs;
+      sdk.saveState(cfgState);
+    }
     // 主动断开所有中继连接（ADB 局域网连接是长连接），否则 server.close 会一直等待导致「停止设备」卡死
     for (const socket of entry.sockets) socket.destroy();
     await new Promise(resolve => {
@@ -169,12 +195,30 @@ async function stopForward(sdk, id) {
 
 async function stopDeviceForwards(sdk, deviceId) {
   const ids = [...forwards.values()].filter(f => f.deviceId === deviceId).map(f => f.id);
-  for (const id of ids) await stopForward(sdk, id);
+  for (const id of ids) await stopForward(sdk, id, true);
 }
 
 async function stopAllForwards(sdk) {
   const ids = [...forwards.values()].map(f => f.id);
-  for (const id of ids) await stopForward(sdk, id);
+  for (const id of ids) await stopForward(sdk, id, true);
+}
+
+// 设备启动后按保存的配置自动恢复局域网端口转发
+async function restoreDeviceForwards(sdk, deviceId) {
+  if (sdk.scanEmulatorProcesses) await sdk.scanEmulatorProcesses(true);
+  const cfgs = sdk.loadState().forwardConfigs || {};
+  const list = cfgs[deviceId] || [];
+  const restored = [];
+  for (const item of list) {
+    try {
+      restored.push(await startForward(sdk, deviceId, { guestPort: item.guestPort, lanPort: item.lanPort }));
+    } catch (err) {
+      if (sdk.logLine) sdk.logLine(`restoreForward failed: ${deviceId} guest ${item.guestPort} lan ${item.lanPort}: ${err.message}`);
+      // 冷启动初期 ADB 可能尚未就绪，稍后重试一次
+      setTimeout(() => { void startForward(sdk, deviceId, item).catch(() => {}); }, 5000);
+    }
+  }
+  return restored;
 }
 
 module.exports = {
@@ -184,4 +228,5 @@ module.exports = {
   stopForward,
   stopDeviceForwards,
   stopAllForwards,
+  restoreDeviceForwards,
 };

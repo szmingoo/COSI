@@ -84,4 +84,66 @@ Write-Output $n
   });
 }
 
-module.exports = { arrangeEmulatorWindows };
+// 将 Android Emulator 的窗口标题中的 AVD 内部 ID 替换为 COSI 设备名称
+function syncEmulatorTitle(name, port, pids = []) {
+  const title = String(name || '').trim();
+  const p = Number(port) || 0;
+  if (!title || !p) return Promise.resolve(0);
+  const escaped = title.replace(/'/g, "''");
+  const allowed = (Array.isArray(pids) ? pids : []).filter(x => Number.isInteger(x) && x > 0);
+  const pidSet = `@(${allowed.join(',')})`;
+  const script = `
+$name = '${escaped}'
+$port = ${p}
+$suffix = ':' + $port
+$target = 'Android Emulator - ' + $name + ':' + $port
+$allowed = New-Object 'System.Collections.Generic.HashSet[int]'
+foreach ($id in ${pidSet}) { [void]$allowed.Add([int]$id) }
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public class CosiTitleSync {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowText(IntPtr h, string s);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static int Apply(HashSet<int> pids, string portSuffix, string target) {
+    int n = 0;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      var sb = new StringBuilder(512); GetWindowText(h, sb, 512);
+      var t = sb.ToString();
+      var byPid = pids.Count > 0 && pids.Contains((int)pid);
+      RECT r; GetWindowRect(h, out r);
+      var big = (r.Right - r.Left) > 200 && (r.Bottom - r.Top) > 150;
+      if (t.Length > 0 && big && (byPid || (t.StartsWith("Android Emulator - ") && t.EndsWith(portSuffix))) && t != target) {
+        if (SetWindowText(h, target)) n++;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return n;
+  }
+}
+"@
+Write-Output ([CosiTitleSync]::Apply($allowed, $suffix, $target))
+`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise((resolve, reject) => {
+    execFile(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { timeout: 10000, windowsHide: true }, (err, stdout) => {
+        if (err) return reject(err);
+        const lines = String(stdout || '').trim().split(/\r?\n/);
+        resolve(Number(lines[lines.length - 1]) || 0);
+      });
+  });
+}
+
+module.exports = { arrangeEmulatorWindows, syncEmulatorTitle };

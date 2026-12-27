@@ -4,10 +4,12 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const sdk = require('./sdk.cjs');
 const forward = require('./forward.cjs');
+const windows = require('./windows.cjs');
 
 let win = null;
 let pollTimer = null;
 let screenshotBusy = false;
+const titleSyncAt = new Map();
 let preparing = false;
 let installingImage = false;
 let lastEnvProgress = { stage: '', percent: -1, at: 0 };
@@ -35,6 +37,7 @@ async function pushStatus() {
     const settings = currentSettings();
     const devices = await sdk.deviceStatuses(settings);
     send('devices:updated', devices);
+    void syncEmulatorTitles(devices);
     const runningIds = new Set(devices.filter(d => d.running).map(d => d.id));
     const stale = forward.listForwards().filter(f => !runningIds.has(f.deviceId));
     if (stale.length) {
@@ -45,6 +48,22 @@ async function pushStatus() {
     send('devices:updated', { error: err.message });
   } finally {
     screenshotBusy = false;
+  }
+}
+
+// 把运行中模拟器窗口标题里的 AVD 内部 ID 同步为 COSI 设备名称（含任务栏显示）
+async function syncEmulatorTitles(devices) {
+  const now = Date.now();
+  const running = (devices || []).filter(d => d.running && d.adbPort);
+  if (!running.length) return;
+  const procs = await sdk.scanEmulatorProcesses();
+  for (const d of running) {
+    if (now - (titleSyncAt.get(d.id) || 0) < 6000) continue;
+    titleSyncAt.set(d.id, now);
+    const pids = procs.filter(p => p.avd === d.id).map(p => p.pid);
+    void windows.syncEmulatorTitle(d.name, d.adbPort, pids).then(n => {
+      if (n) sdk.logLine(`title sync: ${d.name} port ${d.adbPort} (${n})`);
+    }).catch(() => {});
   }
 }
 
@@ -163,9 +182,14 @@ function registerIpc() {
     await requireDependencies();
     const result = await sdk.startDevice(currentSettings(), id);
     await pushStatus();
+    if (result.started) {
+      await forward.restoreDeviceForwards(sdk, id).catch(() => {});
+      pushForwards();
+    }
     return result;
   });
   ipcMain.handle('devices:stop', async (_e, id) => {
+    titleSyncAt.delete(id);
     await forward.stopDeviceForwards(sdk, id).catch(() => {});
     pushForwards();
     const result = await sdk.stopDevice(currentSettings(), id);
