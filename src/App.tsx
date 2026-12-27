@@ -575,7 +575,7 @@ export default function App() {
                             <Trash2 size={14} />删除
                           </button>
                         ) : (
-                          <button type="button" className="btn btn-primary btn-sm" disabled={!env?.ready || Boolean(downloading)}
+                          <button type="button" className="btn btn-sm" disabled={!env?.ready || Boolean(downloading)}
                             onClick={() => void handleInstallImage(image)}>
                             {downloading?.imageId === image.id ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
                             {downloading?.imageId === image.id ? '下载中' : '下载'}
