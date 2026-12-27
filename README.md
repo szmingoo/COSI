@@ -1,5 +1,7 @@
 # 功能总览
 
+安装包下载：[GitHub Releases](https://github.com/szmingoo/COSI/releases)（最新安装包 `COSI-Setup-1.0.1.exe`）
+
 | 模块 | 主要能力 |
 | --- | --- |
 | 环境配置 | 集中管理 Android SDK、Java/JDK、command-line tools、emulator、platform-tools (ADB) 与 AAOS 镜像存放路径，每个输入框修改后自动保存，可直接复用本机已安装的 Android Studio / JDK 21 环境；「一键安装依赖」只补装缺失组件并自动跳过已安装项，自动接受 SDK 许可证，不会下载 AAOS 系统镜像。全部依赖走腾讯云 Android SDK 镜像与清华 Adoptium 镜像直连下载，支持 HTTP Range 断点续传与失败重试，首次启动不自动下载任何内容。 |
