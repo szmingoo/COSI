@@ -76,7 +76,10 @@ function loadState() {
 }
 
 function saveState(state) {
-  fs.writeFileSync(stateFile(), JSON.stringify(state, null, 2), 'utf8');
+  const file = stateFile();
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
 }
 
 function sdkRoot(settings) {
@@ -878,7 +881,68 @@ async function screenshot(settings, device) {
   return '';
 }
 
+function parseIniFile(file) {
+  const map = {};
+  if (!fs.existsSync(file)) return map;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx > 0) map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  return map;
+}
+
+// 从 avd 目录恢复 state.json 中缺失的设备：即使配置文件被重置或进程异常退出，重开 COSI 也能自动加载
+async function reconcileDevices(settings) {
+  const state = loadState();
+  const known = new Set(state.devices.map(d => d.id));
+  const home = avdHome();
+  let changed = false;
+  for (const entry of fs.readdirSync(home)) {
+    if (!entry.endsWith('.ini')) continue;
+    const id = entry.slice(0, -4);
+    if (known.has(id)) continue;
+    const cfg = parseIniFile(path.join(home, `${id}.avd`, 'config.ini'));
+    if (!cfg['image.sysdir.1']) continue;
+    const parts = cfg['image.sysdir.1'].replace(/\\/g, '/').replace(/\/$/, '').split('/');
+    const abi = parts.pop() || 'x86_64';
+    const tag = parts.pop() || 'android-automotive-playstore';
+    const api = parts.pop() || '';
+    state.devices.push({
+      id,
+      name: cfg['cosi.display_name'] || cfg['avd.ini.displayname'] || id,
+      imageId: api ? `system-images;${api};${tag};${abi}` : '',
+      api,
+      tag,
+      abi,
+      width: Number(cfg['hw.lcd.width']) || 1408,
+      height: Number(cfg['hw.lcd.height']) || 792,
+      dpi: Number(cfg['hw.lcd.density']) || 160,
+      ramGb: Math.round((Number(cfg['hw.ramSize']) || 2048) / 1024),
+      cpuCores: Number(cfg['hw.cpu.ncore']) || 2,
+      adbPort: 0,
+      createdAt: new Date().toISOString(),
+      restored: true,
+    });
+    known.add(id);
+    changed = true;
+  }
+  if (!changed) return state;
+  const used = new Set(state.devices.filter(d => d.adbPort).map(d => d.adbPort));
+  for (const device of state.devices) {
+    if (device.adbPort) continue;
+    for (let port = 5554; port <= 5680; port += 2) {
+      if (used.has(port) || !(await isPortFree(port))) continue;
+      device.adbPort = port;
+      used.add(port);
+      break;
+    }
+  }
+  saveState(state);
+  return state;
+}
+
 async function deviceStatuses(settings) {
+  await reconcileDevices(settings);
   const state = loadState();
   return Promise.all(state.devices.map(async d => {
     const running = Boolean(runningProcess(d.id));

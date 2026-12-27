@@ -67,7 +67,6 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [images, setImages] = useState<ImageOption[]>([]);
   const [imagesLoading, setImagesLoading] = useState(false);
-  const [imageSearch, setImageSearch] = useState('');
   const [downloading, setDownloading] = useState<(Progress & { imageId: string }) | null>(null);
   const [imageError, setImageError] = useState('');
   const [form, setForm] = useState<NewDeviceInput>({
@@ -147,10 +146,6 @@ export default function App() {
   }, [notify]);
 
   const installedImages = useMemo(() => images.filter(i => i.installed), [images]);
-  const filteredImages = useMemo(() => {
-    const key = imageSearch.trim().toLowerCase();
-    return images.filter(i => !key || i.label.toLowerCase().includes(key) || i.id.toLowerCase().includes(key) || i.api.includes(key));
-  }, [images, imageSearch]);
   const filtered = useMemo(() => {
     const key = search.trim().toLowerCase();
     return devices.filter(d => !key || d.name.toLowerCase().includes(key) || d.imageId.toLowerCase().includes(key));
@@ -423,8 +418,20 @@ export default function App() {
                 ))}
                 {!filtered.length && (
                   <div className="empty">
-                    <CarFront size={34} strokeWidth={1.4} />
-                    <p>{search ? '没有匹配的设备' : '暂无设备，请先在「环境设置」下载 AAOS 系统镜像，再点击「新建设备」'}</p>
+                    <div className="empty-icon"><CarFront size={32} strokeWidth={1.5} /></div>
+                    <h3>{search ? '没有匹配的设备' : '还没有设备'}</h3>
+                    <p>{search
+                      ? '换个关键词试试，或清空搜索查看全部设备'
+                      : (env?.ready && installedImages.length
+                        ? '已下载 AAOS 系统镜像，点击「新建设备」创建第一个模拟器实例'
+                        : '请先到「环境配置」安装依赖并下载 AAOS 系统镜像，再新建设备')}</p>
+                    {!search && (
+                      <button type="button" className="btn btn-primary"
+                        onClick={() => (env?.ready && installedImages.length) ? openCreate() : setTab('settings')}>
+                        {(env?.ready && installedImages.length) ? <Plus size={15} /> : <Settings size={15} />}
+                        {(env?.ready && installedImages.length) ? '新建设备' : '前往环境配置'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -468,10 +475,6 @@ export default function App() {
               <div className="image-section">
                 <div className="section-head">
                   <h3>AAOS 系统镜像下载</h3>
-                  <div className="image-search">
-                    <Search size={15} />
-                    <input type="search" placeholder="搜索 Android 版本或镜像 ID" value={imageSearch} onChange={e => setImageSearch(e.target.value)} />
-                  </div>
                 </div>
                 {downloading && (
                   <div className="download-card">
@@ -488,7 +491,7 @@ export default function App() {
                   <div className="error-box inline-error"><AlertCircle size={14} />请先点击上方「一键安装依赖」后再下载系统镜像</div>
                 )}
                 <div className="image-cards">
-                  {filteredImages.map(image => (
+                  {images.map(image => (
                     <article className="image-card" key={image.id}>
                       <div className="image-card-main">
                         <div className="image-card-title">
@@ -519,7 +522,7 @@ export default function App() {
                       </div>
                     </article>
                   ))}
-                  {!filteredImages.length && <div className="image-empty">{imagesLoading ? '正在获取官方镜像列表…' : '没有匹配的镜像'}</div>}
+                  {!images.length && <div className="image-empty">{imagesLoading ? '正在获取官方镜像列表…' : '暂无可用镜像'}</div>}
                 </div>
               </div>
 
