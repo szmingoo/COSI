@@ -93,12 +93,12 @@ async function requireDependencies() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 900,
-    height: 620,
-    minWidth: 900,
-    minHeight: 620,
-    maxWidth: 900,
-    maxHeight: 620,
+    width: 880,
+    height: 560,
+    minWidth: 880,
+    minHeight: 560,
+    maxWidth: 880,
+    maxHeight: 560,
     resizable: false,
     maximizable: false,
     fullscreenable: false,
