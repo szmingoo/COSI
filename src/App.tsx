@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, CarFront, Check, CheckCircle2, ChevronDown, Copy, Cpu, Download,
+  AlertCircle, CarFront, Check, ChevronDown, Copy, Cpu, Download,
   HardDrive, Loader2, Minus, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, Settings,
   Square, Trash2, X,
 } from 'lucide-react';
@@ -62,6 +62,7 @@ export default function App() {
   const [envProgress, setEnvProgress] = useState<Progress | null>(null);
   const [envError, setEnvError] = useState('');
   const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [busyId, setBusyId] = useState('');
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -146,9 +147,54 @@ export default function App() {
   }, [notify]);
 
   const installedImages = useMemo(() => images.filter(i => i.installed), [images]);
+  const depsCheck = useMemo(() => {
+    if (!env) return null;
+    return [
+      { key: 'java', label: 'Java/JDK', ok: Boolean(env.java) },
+      { key: 'cmdline', label: 'command-line tools', ok: env.cmdlineTools },
+      { key: 'emulator', label: 'emulator', ok: env.emulator },
+      { key: 'adb', label: 'platform-tools (ADB)', ok: env.adb },
+      { key: 'aaos', label: 'AAOS 系统镜像', ok: installedImages.length > 0 },
+    ];
+  }, [env, installedImages.length]);
+  const missingDeps = useMemo(() => (depsCheck || []).filter(d => !d.ok).map(d => d.label), [depsCheck]);
+  const emptyHint = useMemo(() => {
+    if (search) return { title: '没有匹配的设备', detail: '换个关键词试试，或清空搜索查看全部设备' };
+    if (envProgress) return {
+      title: `正在安装依赖（${envProgress.percent}%）：${envProgress.message}`,
+      detail: '可在「环境配置」查看进度；安装完成后请在那里配置并下载 AAOS 系统镜像',
+    };
+    if (downloading) {
+      const img = images.find(i => i.id === downloading.imageId);
+      return {
+        title: `正在下载 AAOS 系统镜像（${downloading.percent}%）`,
+        detail: `${img ? `${img.label} · ${formatSize(img.size)}，` : ''}可在「环境配置」查看下载进度，完成后即可新建设备`,
+      };
+    }
+    if (!env || imagesLoading) return { title: '正在检测依赖与 AAOS 系统镜像…', detail: '' };
+    const depsOk = env.ready;
+    const hasImg = installedImages.length > 0;
+    if (depsOk && hasImg) return {
+      title: `已下载 ${installedImages.length} 个 AAOS 系统镜像，依赖已就绪`,
+      detail: '点击「新建设备」创建第一个模拟器实例',
+    };
+    if (depsOk && !hasImg) return {
+      title: '依赖已全部安装，尚未下载 AAOS 系统镜像',
+      detail: '请到「环境配置」配置镜像存放路径并下载所需 AAOS 系统镜像，再新建设备',
+    };
+    if (!depsOk && hasImg) return {
+      title: `AAOS 系统镜像已下载（${installedImages.length} 个），但所需依赖尚未安装完成`,
+      detail: `缺少 ${missingDeps.join('、')}；请到「环境配置」配置组件路径并点击「一键安装依赖」`,
+    };
+    return {
+      title: '尚未安装所需依赖，也未下载 AAOS 系统镜像',
+      detail: `缺少 ${missingDeps.join('、')}；请到「环境配置」配置路径、点击「一键安装依赖」并下载 AAOS 系统镜像`,
+    };
+  }, [search, envProgress, downloading, images, imagesLoading, env, installedImages.length, missingDeps]);
+  const canCreateFromEmpty = Boolean(env?.ready && installedImages.length && !envProgress && !downloading);
   const filtered = useMemo(() => {
     const key = search.trim().toLowerCase();
-    return devices.filter(d => !key || d.name.toLowerCase().includes(key) || d.imageId.toLowerCase().includes(key));
+    return devices.filter(d => !key || [d.name, d.id, d.imageId].some(v => (v || '').toLowerCase().includes(key)));
   }, [devices, search]);
 
   const handleToggle = async (device: Device) => {
@@ -331,22 +377,25 @@ export default function App() {
         <main className="content">
           {tab === 'devices' ? (
             <>
-              <div className="toolbar">
+              {devices.length > 0 && <div className="toolbar">
                 <button type="button" className="btn btn-primary" disabled={busyId === '__create__'} onClick={openCreate}>
                   <Plus size={16} />新建设备
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => void refreshDevices()} title="刷新列表">
-                  <RefreshCw size={15} />
-                </button>
+                <button type="button" className={`btn btn-ghost search-toggle${searchOpen ? ' active' : ''}`}
+                  title="搜索设备" aria-label="搜索设备" onClick={() => {
+                    if (searchOpen) setSearch('');
+                    setSearchOpen(open => !open);
+                  }}><Search size={17} /></button>
+              </div>}
+              {searchOpen && devices.length > 0 && <div className="search-popover">
                 <div className="search-box">
                   <Search size={15} />
-                  <input type="search" placeholder="搜索设备名称或系统镜像" value={search} onChange={e => setSearch(e.target.value)} />
+                  <input autoFocus type="search" placeholder="输入安卓设备名称或编号" value={search}
+                    onChange={e => setSearch(e.target.value)} />
+                  <button type="button" className="search-clear" aria-label="关闭搜索"
+                    onClick={() => { setSearch(''); setSearchOpen(false); }}><X size={16} /></button>
                 </div>
-                <div className={`env-chip${env?.ready ? ' ok' : ''}`}>
-                  {env?.ready ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-                  {env?.ready ? '环境已就绪' : '依赖未安装'}
-                </div>
-              </div>
+              </div>}
 
               {!env?.ready && (
                 <div className="env-banner">
@@ -420,16 +469,22 @@ export default function App() {
                   <div className="empty">
                     <div className="empty-icon"><CarFront size={32} strokeWidth={1.5} /></div>
                     <h3>{search ? '没有匹配的设备' : '还没有设备'}</h3>
-                    <p>{search
-                      ? '换个关键词试试，或清空搜索查看全部设备'
-                      : (env?.ready && installedImages.length
-                        ? '已下载 AAOS 系统镜像，点击「新建设备」创建第一个模拟器实例'
-                        : '请先到「环境配置」安装依赖并下载 AAOS 系统镜像，再新建设备')}</p>
+                    <p>{emptyHint.title}</p>
+                    {emptyHint.detail && <p className="empty-detail">{emptyHint.detail}</p>}
+                    {!search && depsCheck && (
+                      <div className="empty-checks">
+                        {depsCheck.map(item => (
+                          <span className={`check-chip${item.ok ? ' ok' : ''}`} key={item.key}>
+                            {item.ok ? <Check size={11} /> : <X size={11} />}{item.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {!search && (
                       <button type="button" className="btn btn-primary"
-                        onClick={() => (env?.ready && installedImages.length) ? openCreate() : setTab('settings')}>
-                        {(env?.ready && installedImages.length) ? <Plus size={15} /> : <Settings size={15} />}
-                        {(env?.ready && installedImages.length) ? '新建设备' : '前往环境配置'}
+                        onClick={() => canCreateFromEmpty ? openCreate() : setTab('settings')}>
+                        {canCreateFromEmpty ? <Plus size={15} /> : <Settings size={15} />}
+                        {canCreateFromEmpty ? '新建设备' : '前往环境配置'}
                       </button>
                     )}
                   </div>

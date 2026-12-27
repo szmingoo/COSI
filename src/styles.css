@@ -69,12 +69,18 @@ button { cursor: pointer; }
 .btn-primary { background: var(--blue); border-color: var(--blue); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--blue-dark); border-color: var(--blue-dark); }
 .btn-ghost { width: 34px; padding: 0; color: #6c7789; }
+.btn-ghost.active { background: #eef4ff; border-color: #bcd4ff; color: var(--blue); }
+.search-toggle { margin-left: auto; }
 .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
-.search-box {
-  margin-left: auto; display: flex; align-items: center; gap: 7px; height: 34px;
-  padding: 0 11px; border: 1px solid #e6eaf1; border-radius: 7px; color: var(--muted); background: #fafbfd;
+.search-popover { margin: -8px 0 18px; }
+.search-popover .search-box {
+  margin-left: 0; width: 100%; display: flex; align-items: center; gap: 8px; height: 40px;
+  padding: 0 6px 0 13px; border: 1px solid #dfe4ec; border-radius: 9px; color: var(--muted); background: #fafbfd;
 }
-.search-box input { border: 0; outline: 0; background: transparent; width: 210px; color: var(--ink); }
+.search-popover .search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); }
+.search-clear { display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 0; border-left: 1px solid #e6eaf1; background: transparent; color: var(--muted); cursor: pointer; }
+.search-clear:hover { color: var(--ink); }
 .env-chip {
   display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
   border-radius: 15px; background: #fff5e6; color: #c47a17; font-size: 12px;
@@ -162,7 +168,15 @@ button { cursor: pointer; }
   background: #f1f6ff; color: var(--blue); border: 1px solid #dce9ff; margin-bottom: 6px;
 }
 .empty h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); }
-.empty p { margin: 0; max-width: 420px; font-size: 13px; line-height: 1.7; color: #8a93a5; }
+.empty p { margin: 0; max-width: 500px; font-size: 13px; line-height: 1.7; color: #8a93a5; }
+.empty p.empty-detail { font-size: 12px; color: #a3acbc; margin-top: -4px; }
+.empty-checks { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 2px; max-width: 520px; }
+.check-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
+  border-radius: 11px; border: 1px solid #e6eaf1; background: #fafbfd;
+  font-size: 11px; color: #9aa3b2;
+}
+.check-chip.ok { background: #eefaf3; border-color: #cdeedd; color: #2f9b62; }
 .empty .btn { margin-top: 8px; }
 
 .settings-page { max-width: 780px; }

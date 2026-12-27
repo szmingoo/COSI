@@ -772,7 +772,7 @@ async function createDevice(settings, input) {
 }
 
 async function updateDevice(settings, id, input) {
-  const state = loadState();
+  const state = await reconcileDevices(settings);
   const device = state.devices.find(d => d.id === id);
   if (!device) throw new Error('设备不存在');
   if (runningProcess(id)) throw new Error('请先停止设备再编辑配置');
@@ -821,7 +821,7 @@ function runningProcess(id) {
 }
 
 async function startDevice(settings, id) {
-  const state = loadState();
+  const state = await reconcileDevices(settings);
   const device = state.devices.find(d => d.id === id);
   if (!device) throw new Error('设备不存在');
   if (runningProcess(id)) return { started: true, already: true };
@@ -961,7 +961,7 @@ async function deviceStatuses(settings) {
 
 async function deleteDevice(settings, id) {
   await stopDevice(settings, id);
-  const state = loadState();
+  const state = await reconcileDevices(settings);
   state.devices = state.devices.filter(d => d.id !== id);
   saveState(state);
   fs.rmSync(path.join(avdHome(), `${id}.avd`), { recursive: true, force: true });
