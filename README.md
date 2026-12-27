@@ -2,10 +2,10 @@
 
 COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器管理程序，基于 **Android SDK command-line tools + Google 官方 AAOS 系统镜像** 构建，界面与交互参考 MuMu 模拟器。
 
-- 「环境设置」页集中配置依赖路径、一键安装依赖，并在 AAOS 镜像存放路径下方下载 / 删除 **官方 AAOS 系统镜像**（Android 16 ~ 11，Google Play / Google APIs 版）
+- 「环境配置」页集中配置依赖路径、一键安装依赖，并在 AAOS 镜像存放路径下方下载 / 删除 **官方 AAOS 系统镜像**（Android 16 ~ 11，Google Play / Google APIs 版）
 - 新建设备时从已下载镜像中选择，并配置分辨率 / DPI / CPU / 内存；设备支持 **启动 / 停止 / 编辑 / 删除**
 - 设备列表显示 ADB 端口与虚拟 IP，支持 **一键配置局域网端口转发**，让局域网其他设备访问车机 ADB 或车机内服务
-- 不捆绑 Android Studio，也不预装依赖与镜像，按需安装
+- 不捆绑 Android Studio，也不预装依赖与镜像，按需安装；主窗口固定 1000 × 655，不可缩放
 
 ## 环境要求
 
@@ -19,21 +19,23 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 
 ## 安装与首次启动
 
-1. 运行 `COSI-Setup-1.0.0.exe`，按提示安装（默认安装到当前用户目录，可自定义）。
-2. 首次启动**不会自动下载依赖**。点击「启动设备」或「新建设备」时会提示「请到环境设置页面安装所需依赖」；也可直接进入「环境设置」配置各组件路径后点击「一键安装依赖」，按需补装（支持断点续传）：
+1. 运行 `COSI-Setup-1.0.1.exe`，按提示安装（默认安装到当前用户目录，可自定义）。
+2. 首次启动**不会自动下载依赖**。点击「启动设备」或「新建设备」时会提示「请到环境设置页面安装所需依赖」；也可直接进入「环境配置」配置各组件路径后点击「一键安装依赖」，按需补装（支持断点续传）：
    - Temurin OpenJDK 21（清华镜像，约 205 MB）
    - Android SDK command-line tools 24.0（腾讯云镜像，约 148 MB）
    - `emulator`（约 457 MB）与 `platform-tools`（含 ADB，约 8 MB）
    - 自动接受 SDK 许可证并写入 `licenses` 目录
-3. 依赖就绪后即可在「环境设置」页的 AAOS 镜像存放路径下方下载系统镜像，再新建设备。依赖合计约 820 MB，单个 AAOS 系统镜像约 1.5 GB。
+3. 依赖就绪后即可在「环境配置」页的 AAOS 镜像存放路径下方下载系统镜像，再新建设备。依赖合计约 820 MB，单个 AAOS 系统镜像约 1.5 GB。
 
-> 如本机已安装 Android Studio / JDK 21，可在「设置」页填写已有 SDK 与 JDK 路径，跳过下载直接复用。
+> 如本机已安装 Android Studio / JDK 21，可在「环境配置」页填写已有 SDK 与 JDK 路径，跳过下载直接复用。
+
+设备列表为空时，会按依赖与 AAOS 镜像的实际安装状态动态显示提示，并引导前往「环境配置」配置路径、安装依赖或下载镜像。
 
 ## 使用说明
 
 ### 下载 / 删除系统镜像
 
-在「环境设置」页 **AAOS 镜像存放路径** 输入框下方：
+在「环境配置」页 **AAOS 镜像存放路径** 输入框下方：
 
 1. 列表从腾讯云 Android SDK 镜像实时同步，按 Android 版本从高到低排列，显示 ABI、压缩包体积与下载状态。
 2. 点击「下载」获取所需 AAOS 系统镜像（单个约 1.5 GB，下载完成后立即自动解压并写入 `package.xml`，支持断点续传与失败自动重试）。
@@ -48,9 +50,9 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 ### 启动 / 停止
 
 - 点击设备右侧黑色圆形按钮：未开机为 ▶ 启动，运行中 ■ 停止。
-- 启动时以独立图形窗口打开 AAOS 系统，自动分配 `emulator-5554` 起的偶数 ADB 端口。
-- 运行中设备左侧缩略图由 `adb exec-out screencap -p` 实时抓取；未开机显示车机占位图。
-- 停止时先执行 `adb emu kill`，超时后终止模拟器进程。
+- 启动时以独立图形窗口打开 AAOS 系统，自动分配 `emulator-5554` 起的偶数 ADB 端口；会同时检测控制台端口与 ADB TCP 端口（`端口 + 1`）是否空闲，避开 MuMuPlayer 等占用 `5555` 的软件，若已分配端口被抢占则启动时自动改分配。
+- 运行中设备左侧缩略图由 `adb exec-out screencap -p` 实时抓取，并校验 PNG 文件头：抓不到有效新帧时沿用上一帧，避免刷新闪烁或显示破图；未开机显示车机占位图。
+- 停止时仅对 COSI 启动的设备执行 `adb emu kill`，超时后终止模拟器进程，避免误杀占用端口的其他程序。
 - 关闭 COSI 主窗口时会自动停止所有正在运行的设备。
 
 ### 设备 IP 与局域网端口转发
@@ -75,17 +77,17 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 | Android 12 | 32 | Google Play |
 | Android 11 | 30 | Google Play |
 
-## 设置页
+## 环境配置页
 
 - **Android SDK 路径**：留空使用 `%LOCALAPPDATA%\COSI\sdk`；填写后复用已有 SDK。
 - **Java / JDK 路径**：需 JDK 21 及以上，留空自动下载到 `%LOCALAPPDATA%\COSI\runtime`。
 - **command-line tools 路径**：包含 `sdkmanager` / `avdmanager` 的工具目录，留空使用 SDK 下 `cmdline-tools\latest`。
 - **emulator 路径**：模拟器引擎目录，留空使用 SDK 下 `emulator`。
 - **platform-tools (ADB) 路径**：留空使用 SDK 下 `platform-tools`。
-- **AAOS 镜像存放路径**：留空使用 SDK 下 `system-images`；自定义时会自动建立目录联接供 `avdmanager` 识别（建议在下载镜像前配置，已有镜像需手动迁移）。
+- **AAOS 镜像存放路径**：留空使用 SDK 下 `system-images`；自定义时会自动建立目录联接以兼容标准 SDK 目录结构（建议在下载镜像前配置，已有镜像需手动迁移）。
 - **自动保存**：每个路径输入框修改后自动保存，无需手动点保存。
 - **一键安装依赖**：位于说明文案右侧，只补装缺失组件，已安装组件自动跳过；不会下载 AAOS 系统镜像。
-- **AAOS 系统镜像下载**：位于 AAOS 镜像存放路径下方，可搜索并下载 / 删除官方系统镜像。
+- **AAOS 系统镜像下载**：位于 AAOS 镜像存放路径下方，可下载 / 删除官方系统镜像。
 
 ## 数据目录
 
