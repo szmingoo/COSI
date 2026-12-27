@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "electron:dev": "vite",
-    "electron:build": "npm run build && electron-builder --win --x64"
+    "electron:build": "node scripts/bump-version.cjs && npm run build && electron-builder --win --x64"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
