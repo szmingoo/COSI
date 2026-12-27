@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDownAZ, ArrowDownUp, CarFront, Check, ChevronDown, Clock, Columns2, Copy, Cpu, Download,
-  HardDrive, Info, Layers, LayoutGrid, List, ListOrdered, Loader2, Menu, Minus, Monitor, MoreHorizontal, Network, Pencil, Play, Plus, Power,
+  HardDrive, Info, Layers, LayoutGrid, List, ListOrdered, Loader2, Minus, Monitor, MoreHorizontal, Network, Pencil, Play, Plus, Power,
   RefreshCw, Search, Settings, Square, Trash2, X,
 } from 'lucide-react';
 import { api } from './api';
@@ -450,7 +450,11 @@ export default function App() {
         <div className="titlebar-actions">
           <div className="menu-wrap">
             <button type="button" className={`menu-btn${menuOpen ? ' active' : ''}`} title="菜单"
-              aria-label="菜单" onClick={() => setMenuOpen(v => !v)}><Menu size={17} /></button>
+              aria-label="菜单" onClick={() => setMenuOpen(v => !v)}>
+              <svg width="24" height="18" viewBox="0 0 24 18" fill="none" aria-hidden="true">
+                <path d="M1 1H23M1 9H23M1 17H23" stroke="currentColor" strokeWidth="2" />
+              </svg>
+            </button>
             {menuOpen && (
               <div className="titlebar-menu">
                 <button type="button" onClick={() => { setMenuOpen(false); setTab('settings'); }}>
@@ -462,8 +466,9 @@ export default function App() {
               </div>
             )}
           </div>
-          <button type="button" onClick={() => void api.minimize()} title="最小化"><Minus size={15} /></button>
-          <button type="button" className="close" onClick={() => void api.close()} title="关闭"><X size={15} /></button>
+          <span className="titlebar-divider" aria-hidden="true" />
+          <button type="button" onClick={() => void api.minimize()} title="最小化"><Minus size={16} /></button>
+          <button type="button" className="close" onClick={() => void api.close()} title="关闭"><X size={16} /></button>
         </div>
       </header>
 
