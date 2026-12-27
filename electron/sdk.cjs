@@ -649,11 +649,18 @@ function isPortFree(port) {
   });
 }
 
-async function allocatePort(settings) {
-  const used = new Set(loadState().devices.filter(d => d.adbPort).map(d => d.adbPort));
+async function allocatePort(settings, excludeId = '') {
+  const used = new Set();
+  for (const d of loadState().devices) {
+    if (d.adbPort && d.id !== excludeId) {
+      used.add(d.adbPort);
+      used.add(d.adbPort + 1);
+    }
+  }
   for (let port = 5554; port <= 5680; port += 2) {
-    if (used.has(port)) continue;
-    if (await isPortFree(port)) return port;
+    if (used.has(port) || used.has(port + 1)) continue;
+    // 同时检查控制台端口 port 与 ADB TCP 端口 port+1，避开 MuMuPlayer 等占用 5555 的软件
+    if ((await isPortFree(port)) && (await isPortFree(port + 1))) return port;
   }
   throw new Error('没有可用的模拟器端口（5554–5680）');
 }
@@ -826,8 +833,12 @@ async function startDevice(settings, id) {
   if (!device) throw new Error('设备不存在');
   if (runningProcess(id)) return { started: true, already: true };
   if (!fs.existsSync(emulatorPath(settings))) throw new Error('模拟器组件尚未安装，请先完成环境准备');
-  const port = device.adbPort || await allocatePort(settings);
-  if (!device.adbPort) { device.adbPort = port; saveState(state); }
+  let port = device.adbPort;
+  // 已有端口若被其他软件（如 MuMuPlayer 占用 5555）抢占，启动时自动改分配空闲端口
+  if (!port || !(await isPortFree(port)) || !(await isPortFree(port + 1))) {
+    port = await allocatePort(settings, id);
+  }
+  if (port !== device.adbPort) { device.adbPort = port; saveState(state); }
   const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-no-snapshot-load', '-no-boot-anim'], {
     env: buildEnv(settings),
     windowsHide: true,
@@ -847,10 +858,11 @@ async function stopDevice(settings, id) {
   const state = loadState();
   const device = state.devices.find(d => d.id === id);
   const adb = adbPath(settings);
-  if (device && device.adbPort && fs.existsSync(adb)) {
+  const child = runningProcess(id);
+  // 仅当该设备确实由 COSI 启动时才发送 emu kill，避免端口被其他软件占用时误发命令
+  if (child && device && device.adbPort && fs.existsSync(adb)) {
     await run(adb, ['-s', `emulator-${device.adbPort}`, 'emu', 'kill'], { allowFailure: true });
   }
-  const child = runningProcess(id);
   if (child) {
     const pid = child.pid;
     await new Promise(resolve => {
@@ -991,6 +1003,8 @@ module.exports = {
   uninstallImage,
   createDevice,
   updateDevice,
+  allocatePort,
+  isPortFree,
   startDevice,
   stopDevice,
   deviceStatuses,
