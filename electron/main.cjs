@@ -73,7 +73,9 @@ async function pushStatus() {
       pushForwards();
     }
     await ensureAutoForwards(devices);
-    send('devices:updated', withLanAddresses(devices));
+    const enriched = withLanAddresses(devices);
+    sdk.writeRuntimeState(enriched);
+    send('devices:updated', enriched);
     void syncEmulatorTitles(devices);
   } catch (err) {
     send('devices:updated', { error: err.message });
@@ -175,7 +177,11 @@ function registerIpc() {
     Promise.all([
       forward.stopAllForwards(sdk),
       ...state.devices.map(d => sdk.stopDevice(state.settings, d.id)),
-    ]).catch(() => {}).finally(() => win && win.close());
+    ]).catch(() => {}).finally(() => {
+      sdk.writeRuntimeState(sdk.loadState().devices.map(d => ({ ...d, running: false })));
+      sdk.clearRuntimeState();
+      if (win) win.close();
+    });
   });
   ipcMain.handle('env:status', async () => sdk.environmentStatus(currentSettings()));
   ipcMain.handle('env:install', () => installDependencies());
@@ -272,6 +278,7 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  sdk.clearRuntimeState();
   registerIpc();
   // 等渲染进程挂载 IPC 监听后再推送环境进度/错误，避免首帧前的事件丢失导致界面一直转圈
   const rendererReady = new Promise(resolve => {
@@ -290,6 +297,6 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (pollTimer) clearInterval(pollTimer);
-  forward.stopAllForwards(sdk).catch(() => {});
+  forward.stopAllForwards(sdk).catch(() => {}).finally(() => sdk.clearRuntimeState());
   app.quit();
 });

@@ -815,7 +815,7 @@ export default function App() {
         if (!device) return null;
         return (
           <div className="modal-backdrop" onClick={() => forwardBusy ? null : setForwardDeviceId(null)}>
-            <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal forward-modal" onClick={e => e.stopPropagation()}>
               <header className="modal-head">
                 <h2>局域网端口转发</h2>
                 <button type="button" className="icon-btn" disabled={forwardBusy} onClick={() => setForwardDeviceId(null)}><X size={17} /></button>
@@ -832,11 +832,13 @@ export default function App() {
                     <div className="forward-active">
                       <div className="forward-active-line mono">
                         <span>{adbForward.usage}</span>
-                        <button type="button" className="btn btn-sm" onClick={() => void copyText(adbForward.usage)}><Copy size={13} />复制</button>
+                        <div className="forward-active-actions">
+                          <button type="button" className="btn btn-sm" onClick={() => void copyText(adbForward.usage)}><Copy size={13} />复制</button>
+                          <button type="button" className="btn btn-sm danger-btn" disabled={forwardBusy} onClick={() => void handleStopForward(adbForward.id)}>关闭转发</button>
+                        </div>
                       </div>
-                      <div className="forward-active-line">
-                        <span className="muted">监听 0.0.0.0:{adbForward.lanPort} → 127.0.0.1:{adbForward.localPort}</span>
-                        <button type="button" className="btn btn-sm danger-btn" disabled={forwardBusy} onClick={() => void handleStopForward(adbForward.id)}>关闭转发</button>
+                      <div className="forward-active-chain mono">
+                        局域网访问 {adbForward.hostIps[0] || '<本机局域网IP>'}:{adbForward.lanPort} → COSI 中继 → 127.0.0.1:{adbForward.localPort} → Emulator NAT → AAOS 系统 {device.guestIp || '10.0.2.15'}:5555
                       </div>
                     </div>
                   ) : (
@@ -847,9 +849,8 @@ export default function App() {
                   )}
                 </div>
                 <div className="forward-section">
-                  <div className="forward-section-title">转发车机自定义端口（如车机上的 HTTP 服务）</div>
                   <div className="grid-2">
-                    <label className="field">车机内端口
+                    <label className="field">自定义车机内端口
                       <input type="number" min={1} max={65535} value={forwardGuestPort}
                         onChange={e => setForwardGuestPort(e.target.value)} placeholder="例如 8080" />
                     </label>

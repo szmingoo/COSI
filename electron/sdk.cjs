@@ -85,7 +85,37 @@ function loadState() {
   return {
     devices: Array.isArray(saved.devices) ? saved.devices : [],
     settings: { ...defaultSettings(), ...(saved.settings || {}) },
+    ...(saved.runtime ? { runtime: saved.runtime } : {}),
   };
+}
+
+// 设备名称与运行状态持久化写入 state.json 供外部程序读取；设备从列表删除时同步移除
+function writeRuntimeState(devices) {
+  const state = loadState();
+  const runtime = {
+    devices: (devices || []).map(d => ({
+      id: d.id,
+      name: d.name,
+      running: Boolean(d.running),
+    })),
+  };
+  if (JSON.stringify(state.runtime) === JSON.stringify(runtime)) return;
+  state.runtime = runtime;
+  saveState(state);
+}
+
+// 只清除临时的局域网地址/端口（不持久化）；设备名称与运行状态保留
+function clearRuntimeState() {
+  const state = loadState();
+  let changed = false;
+  for (const device of state.devices) {
+    if (device.adbForwardPort || device.adbForwardAddress) {
+      delete device.adbForwardPort;
+      delete device.adbForwardAddress;
+      changed = true;
+    }
+  }
+  if (changed) saveState(state);
 }
 
 function saveState(state) {
@@ -1133,6 +1163,9 @@ async function deleteDevice(settings, id) {
   await stopDevice(settings, id);
   const state = await reconcileDevices(settings);
   state.devices = state.devices.filter(d => d.id !== id);
+  if (state.runtime && Array.isArray(state.runtime.devices)) {
+    state.runtime.devices = state.runtime.devices.filter(d => d.id !== id);
+  }
   saveState(state);
   fs.rmSync(path.join(avdHome(), `${id}.avd`), { recursive: true, force: true });
   return { deleted: true };
@@ -1144,6 +1177,8 @@ module.exports = {
   dataDir,
   loadState,
   saveState,
+  writeRuntimeState,
+  clearRuntimeState,
   logLine,
   defaultSettings,
   sdkRoot,

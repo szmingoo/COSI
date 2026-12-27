@@ -154,6 +154,41 @@ async function startForward(sdk, deviceId, options = {}) {
   return forwardInfo(entry);
 }
 
+// 临时写入 state.json 供 CockpitPilot 等外部程序读取；关闭转发/退出 COSI 时清除，下次启动重新分配
+function setRuntimeAdbForward(sdk, deviceId, info) {
+  const state = sdk.loadState();
+  let changed = false;
+  for (const device of state.devices) {
+    if (device.id !== deviceId) continue;
+    const port = info ? info.lanPort : 0;
+    const address = info ? info.address : '';
+    if ((device.adbForwardPort || 0) !== port || (device.adbForwardAddress || '') !== address) {
+      device.adbForwardPort = port;
+      device.adbForwardAddress = address;
+      changed = true;
+    }
+  }
+  if (changed) sdk.saveState(state);
+}
+
+function clearRuntimeAdbForward(sdk, deviceId) {
+  setRuntimeAdbForward(sdk, deviceId, null);
+}
+
+// 启动时清除上次异常退出可能残留的临时地址，避免读到一个已失效的端口
+function clearAllRuntimeForwards(sdk) {
+  const state = sdk.loadState();
+  let changed = false;
+  for (const device of state.devices) {
+    if (device.adbForwardPort || device.adbForwardAddress) {
+      delete device.adbForwardPort;
+      delete device.adbForwardAddress;
+      changed = true;
+    }
+  }
+  if (changed) sdk.saveState(state);
+}
+
 async function stopForward(sdk, id) {
   for (const [key, entry] of forwards.entries()) {
     if (entry.id !== id) continue;
@@ -176,6 +211,7 @@ async function stopForward(sdk, id) {
       if (await isPortFree(entry.lanPort)) { released = true; break; }
       await new Promise(r => setTimeout(r, 120));
     }
+    if (entry.guestPort === 5555) clearRuntimeAdbForward(sdk, entry.deviceId);
     if (sdk.logLine) sdk.logLine(`stopForward: ${entry.deviceId} lan ${entry.lanPort} ${released ? 'released' : 'STILL OCCUPIED'}`);
     return { stopped: true, released };
   }
@@ -192,13 +228,14 @@ async function stopAllForwards(sdk) {
   for (const id of ids) await stopForward(sdk, id);
 }
 
-// 设备启动时自动分配一个 Windows 当前未占用的局域网端口，开启 ADB 局域网访问；不写入配置持久化
+// 设备启动时自动分配一个 Windows 当前未占用的局域网端口，开启 ADB 局域网访问，并临时写入 state.json 供 CockpitPilot 读取
 async function autoStartAdbForward(sdk, deviceId) {
   const key = `${deviceId}:5555`;
   if (forwards.has(key)) return forwardInfo(forwards.get(key));
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       const info = await startForward(sdk, deviceId, { guestPort: 5555 });
+      setRuntimeAdbForward(sdk, deviceId, info);
       if (sdk.logLine) sdk.logLine(`autoForward: ${deviceId} ${info.address}`);
       return info;
     } catch (err) {
