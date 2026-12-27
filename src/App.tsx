@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, CarFront, Check, CheckCircle2, ChevronDown, Cpu, Download,
-  HardDrive, Loader2, Minus, Monitor, Play, Plus, RefreshCw, Search, Settings, Square, Trash2, X,
+  HardDrive, Loader2, Minus, Monitor, Pencil, Play, Plus, RefreshCw, Search, Settings,
+  Square, Trash2, X,
 } from 'lucide-react';
 import { api } from './api';
 import type { Device, EnvStatus, ImageOption, NewDeviceInput, Progress, Settings as AppSettings } from './types';
@@ -11,7 +12,8 @@ const VERSION_MAP: Record<string, string> = {
   '32': '12', '30': '11', '29': '10', '28': '9',
 };
 function androidVersion(apiLevel: string) {
-  return VERSION_MAP[apiLevel] || apiLevel.replace(/-\w+$/, '');
+  const key = String(apiLevel || '').replace(/^android-/, '');
+  return VERSION_MAP[key] || key.replace(/-\w+$/, '');
 }
 function formatSize(bytes?: number) {
   if (!bytes) return '';
@@ -54,7 +56,7 @@ function CarThumbnail({ screenshot, running }: { screenshot?: string; running: b
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'devices' | 'images' | 'settings'>('devices');
+  const [tab, setTab] = useState<'devices' | 'settings'>('devices');
   const [devices, setDevices] = useState<Device[]>([]);
   const [env, setEnv] = useState<EnvStatus | null>(null);
   const [envProgress, setEnvProgress] = useState<Progress | null>(null);
@@ -62,13 +64,12 @@ export default function App() {
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState('');
   const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [images, setImages] = useState<ImageOption[]>([]);
   const [imagesLoading, setImagesLoading] = useState(false);
   const [imageSearch, setImageSearch] = useState('');
-  const [imageFilter, setImageFilter] = useState<'all' | 'installed'>('all');
   const [downloading, setDownloading] = useState<(Progress & { imageId: string }) | null>(null);
   const [imageError, setImageError] = useState('');
-  const [selectedImage, setSelectedImage] = useState('');
   const [form, setForm] = useState<NewDeviceInput>({
     name: '', imageId: '', width: 1408, height: 792, dpi: 160, ramGb: 2, cpuCores: 2,
   });
@@ -78,6 +79,8 @@ export default function App() {
   });
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [toast, setToast] = useState('');
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -88,16 +91,21 @@ export default function App() {
     try { setEnv(await api.envStatus()); } catch (err) { setEnvError(String(err)); }
   }, []);
 
+  const refreshDevices = useCallback(async () => {
+    try {
+      const list = await api.devices();
+      if (Array.isArray(list)) setDevices(list);
+    } catch { /* ignore */ }
+  }, []);
+
   const refreshImages = useCallback(async () => {
     setImagesLoading(true);
     try {
       const list = await api.images();
       setImages(list);
-      setSelectedImage(prev => {
-        const installed = list.filter(i => i.installed);
-        if (prev && installed.some(i => i.id === prev)) return prev;
-        return installed[0]?.id || '';
-      });
+      const installed = list.filter(i => i.installed);
+      setForm(prev => (prev.imageId && installed.some(i => i.id === prev.imageId)
+        ? prev : { ...prev, imageId: installed[0]?.id || '' }));
     } catch (err) {
       setImageError(String(err));
     } finally { setImagesLoading(false); }
@@ -112,25 +120,34 @@ export default function App() {
       if (Array.isArray(payload)) setDevices(payload);
     });
     void refreshEnv();
-    void api.devices().then(list => { if (Array.isArray(list)) setDevices(list); }).catch(() => {});
+    void refreshDevices();
     void api.settings().then(setSettings).catch(() => {});
     void refreshImages();
     api.ready();
-    return () => { off1(); off2(); off3(); off4(); off5(); };
-  }, [refreshEnv, refreshImages]);
+    return () => {
+      off1(); off2(); off3(); off4(); off5();
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (savedHintTimer.current) clearTimeout(savedHintTimer.current);
+    };
+  }, [refreshEnv, refreshDevices, refreshImages]);
 
-  useEffect(() => {
-    if (selectedImage) setForm(prev => ({ ...prev, imageId: selectedImage }));
-  }, [selectedImage]);
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings(prev => ({ ...prev, ...patch }));
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      api.saveSettings(patch).then(() => {
+        setSettingsSaved(true);
+        if (savedHintTimer.current) clearTimeout(savedHintTimer.current);
+        savedHintTimer.current = setTimeout(() => setSettingsSaved(false), 1800);
+      }).catch(err => notify(`保存设置失败：${String(err)}`));
+    }, 250);
+  }, [notify]);
 
   const installedImages = useMemo(() => images.filter(i => i.installed), [images]);
   const filteredImages = useMemo(() => {
     const key = imageSearch.trim().toLowerCase();
-    return images.filter(i => {
-      if (imageFilter === 'installed' && !i.installed) return false;
-      return !key || i.label.toLowerCase().includes(key) || i.id.toLowerCase().includes(key) || i.api.includes(key);
-    });
-  }, [images, imageFilter, imageSearch]);
+    return images.filter(i => !key || i.label.toLowerCase().includes(key) || i.id.toLowerCase().includes(key) || i.api.includes(key));
+  }, [images, imageSearch]);
   const filtered = useMemo(() => {
     const key = search.trim().toLowerCase();
     return devices.filter(d => !key || d.name.toLowerCase().includes(key) || d.imageId.toLowerCase().includes(key));
@@ -149,6 +166,55 @@ export default function App() {
       }
     } catch (err) {
       notify(`操作失败：${String(err)}`);
+    } finally { setBusyId(''); }
+  };
+
+  const handleDelete = async (device: Device) => {
+    if (device.running) { notify('请先停止设备再删除'); return; }
+    setBusyId(device.id);
+    try {
+      await api.deleteDevice(device.id);
+      await refreshDevices();
+      notify(`已删除「${device.name}」`);
+    } catch (err) { notify(`删除失败：${String(err)}`); }
+    finally { setBusyId(''); }
+  };
+
+  const openCreate = () => {
+    if (!env?.ready) { notify('请到环境设置页面安装所需依赖'); return; }
+    setEditingId(null);
+    setForm({ name: '', imageId: installedImages[0]?.id || '', width: 1408, height: 792, dpi: 160, ramGb: 2, cpuCores: 2 });
+    setCreateError('');
+    setCreating(true);
+    void refreshImages();
+  };
+
+  const openEdit = (device: Device) => {
+    if (device.running) { notify('请先停止设备再编辑'); return; }
+    setEditingId(device.id);
+    setForm({
+      name: device.name, imageId: device.imageId, width: device.width, height: device.height,
+      dpi: device.dpi, ramGb: device.ramGb, cpuCores: device.cpuCores,
+    });
+    setCreateError('');
+    setCreating(true);
+    void refreshImages();
+  };
+
+  const handleSubmit = async () => {
+    if (!form.name.trim()) { setCreateError('请输入设备名称'); return; }
+    const chosen = installedImages.find(i => i.id === form.imageId);
+    if (!chosen) { setCreateError('请先下载 AAOS 系统镜像'); return; }
+    setCreateError('');
+    setBusyId(editingId || '__create__');
+    try {
+      if (editingId) await api.updateDevice(editingId, form);
+      else await api.createDevice(form);
+      setCreating(false);
+      notify(editingId ? '设备配置已更新' : '设备已创建');
+      await refreshDevices();
+    } catch (err) {
+      setCreateError(String(err));
     } finally { setBusyId(''); }
   };
 
@@ -175,22 +241,6 @@ export default function App() {
     } catch (err) { setImageError(String(err)); }
   };
 
-  const handleCreate = async () => {
-    if (!form.name.trim()) { setCreateError('请输入设备名称'); return; }
-    const chosen = installedImages.find(i => i.id === form.imageId);
-    if (!chosen) { setCreateError('请先到「镜像」页面下载 AAOS 系统镜像'); return; }
-    setCreateError('');
-    setBusyId('__create__');
-    try {
-      await api.createDevice(form);
-      setCreating(false);
-      setForm({ name: '', imageId: chosen.id, width: 1408, height: 792, dpi: 160, ramGb: 2, cpuCores: 2 });
-      notify('设备已创建');
-    } catch (err) {
-      setCreateError(String(err));
-    } finally { setBusyId(''); }
-  };
-
   const handleInstallDeps = async () => {
     setEnvError('');
     setEnvProgress({ stage: 'install', message: '正在安装所需依赖…', percent: 0 });
@@ -206,18 +256,6 @@ export default function App() {
     } finally { setEnvProgress(null); }
   };
 
-  const handleSaveSettings = async () => {
-    try {
-      setSettings(await api.saveSettings(settings));
-      setSettingsSaved(true);
-      notify('设置已保存');
-      await refreshEnv();
-      await refreshImages();
-      setTimeout(() => setSettingsSaved(false), 2000);
-    } catch (err) { notify(`保存失败：${String(err)}`); }
-  };
-
-  const downloadingImage = downloading ? images.find(i => i.id === downloading.imageId) : null;
   const envRows = [
     { label: 'Java (JDK)', path: env?.java || '', ok: Boolean(env?.java), check: true },
     { label: 'SDK 根目录', path: env?.sdkRoot || '', ok: true, check: false },
@@ -226,6 +264,7 @@ export default function App() {
     { label: 'platform-tools (ADB)', path: env?.platformToolsDir || '', ok: Boolean(env?.adb), check: true },
     { label: 'AAOS 镜像目录', path: env?.imagesDir || '', ok: true, check: false },
   ];
+  const downloadingImage = downloading ? images.find(i => i.id === downloading.imageId) : null;
 
   return (
     <div className="app">
@@ -246,9 +285,6 @@ export default function App() {
           <button type="button" className={`side-item${tab === 'devices' ? ' active' : ''}`} onClick={() => setTab('devices')} title="设备">
             <Monitor size={19} strokeWidth={1.8} /><span>设备</span>
           </button>
-          <button type="button" className={`side-item${tab === 'images' ? ' active' : ''}`} onClick={() => setTab('images')} title="镜像">
-            <Download size={19} strokeWidth={1.8} /><span>镜像</span>
-          </button>
           <button type="button" className={`side-item${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')} title="设置">
             <Settings size={19} strokeWidth={1.8} /><span>设置</span>
           </button>
@@ -258,14 +294,10 @@ export default function App() {
           {tab === 'devices' ? (
             <>
               <div className="toolbar">
-                <button type="button" className="btn btn-primary" disabled={busyId === '__create__'}
-                  onClick={() => {
-                    if (!env?.ready) { notify('请到环境设置页面安装所需依赖'); return; }
-                    setCreating(true); setCreateError(''); void refreshImages();
-                  }}>
+                <button type="button" className="btn btn-primary" disabled={busyId === '__create__'} onClick={openCreate}>
                   <Plus size={16} />新建设备
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => void api.devices().then(l => { if (Array.isArray(l)) setDevices(l); })} title="刷新列表">
+                <button type="button" className="btn btn-ghost" onClick={() => void refreshDevices()} title="刷新列表">
                   <RefreshCw size={15} />
                 </button>
                 <div className="search-box">
@@ -286,7 +318,7 @@ export default function App() {
                     <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>前往环境设置</button>
                   </div>
                   {envProgress && <div className="progress"><div style={{ width: `${envProgress.percent}%` }} /></div>}
-                  <p className="muted">首次安装 COSI 不会自动下载依赖；点击「启动设备」或「新建设备」时会提示安装，也可到「环境设置」配置路径后点击「一键安装依赖」。</p>
+                  <p className="muted">点击「启动设备」或「新建设备」时会提示安装，也可到「环境设置」配置路径后点击「一键安装依赖」。</p>
                 </div>
               )}
 
@@ -313,6 +345,14 @@ export default function App() {
                       <div className="device-sub mono">{device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}</div>
                     </div>
                     <div className="device-control">
+                      <div className="row-buttons">
+                        <button type="button" className="icon-action" title={device.running ? '请先停止设备再编辑' : '编辑设备'}
+                          disabled={device.running || busyId === device.id}
+                          onClick={() => openEdit(device)}><Pencil size={15} /></button>
+                        <button type="button" className="icon-action danger" title={device.running ? '请先停止设备再删除' : '删除设备'}
+                          disabled={device.running || busyId === device.id}
+                          onClick={() => void handleDelete(device)}><Trash2 size={15} /></button>
+                      </div>
                       <button type="button" className={`power-btn${device.running ? ' running' : ''}`}
                         title={device.running ? '停止设备' : '启动设备'} aria-label={device.running ? '停止设备' : '启动设备'}
                         disabled={busyId === device.id}
@@ -325,133 +365,18 @@ export default function App() {
                 {!filtered.length && (
                   <div className="empty">
                     <CarFront size={34} strokeWidth={1.4} />
-                    <p>{search ? '没有匹配的设备' : '暂无设备，请先到「镜像」下载 AAOS 系统镜像，再点击「新建设备」'}</p>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : tab === 'images' ? (
-            <>
-              <div className="toolbar">
-                <div>
-                  <h2 className="page-title">AAOS 系统镜像</h2>
-                  <p className="muted page-sub">在此下载官方 Android Automotive 系统镜像，下载完成后即可在「新建设备」中选择。</p>
-                </div>
-                <div className="toolbar-right">
-                  <button type="button" className="btn btn-ghost" disabled={imagesLoading || Boolean(downloading)}
-                    onClick={() => void refreshImages()} title="刷新镜像列表">
-                    <RefreshCw size={15} className={imagesLoading ? 'spin' : ''} />
-                  </button>
-                  <div className={`env-chip${env?.ready ? ' ok' : ''}`}>
-                    {env?.ready ? <CheckCircle2 size={14} /> : <Loader2 size={14} className="spin" />}
-                    {env?.ready ? '已下载' : '环境准备中'} {installedImages.length} 个
-                  </div>
-                </div>
-              </div>
-
-              {!env?.ready && (
-                <div className="env-banner">
-                  <div className="env-banner-head">
-                    <span><AlertCircle size={16} /></span>
-                    <strong>尚未安装所需依赖</strong>
-                    <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>前往环境设置</button>
-                  </div>
-                  <p className="muted">请先到「环境设置」点击「一键安装依赖」，完成后再下载系统镜像。</p>
-                </div>
-              )}
-
-              {downloading && (
-                <div className="download-card">
-                  <div className="download-card-head">
-                    <Download size={15} />
-                    <span>正在下载 Android {downloadingImage ? androidVersion(downloadingImage.api) : ''} 系统镜像 · {downloading.percent}%</span>
-                    <span className="mono">{downloading.message}</span>
-                  </div>
-                  <div className="progress"><div style={{ width: `${downloading.percent}%` }} /></div>
-                </div>
-              )}
-
-              {imageError && <div className="error-box inline-error"><AlertCircle size={14} />{imageError}</div>}
-
-              <div className="filter-row">
-                <div className="filter-tabs">
-                  <button type="button" className={`filter-tab${imageFilter === 'all' ? ' active' : ''}`} onClick={() => setImageFilter('all')}>全部 ({images.length})</button>
-                  <button type="button" className={`filter-tab${imageFilter === 'installed' ? ' active' : ''}`} onClick={() => setImageFilter('installed')}>已下载 ({installedImages.length})</button>
-                </div>
-                <div className="image-search">
-                  <Search size={15} />
-                  <input type="search" placeholder="搜索 Android 版本或镜像 ID" value={imageSearch} onChange={e => setImageSearch(e.target.value)} />
-                </div>
-              </div>
-
-              <div className="image-cards">
-                {filteredImages.map(image => (
-                  <article className="image-card" key={image.id}>
-                    <div className="image-card-main">
-                      <div className="image-card-title">
-                        Android {androidVersion(image.api)} · {image.play ? 'Google Play' : 'Google APIs'}
-                        <span className={`tag ${image.installed ? 'tag-installed' : 'tag-download'}`}>
-                          {image.installed ? '已下载' : '待下载'}
-                        </span>
-                      </div>
-                      <div className="image-card-id mono">{image.id}</div>
-                      <div className="image-card-tags">
-                        <span className="tag">{image.abi}</span>
-                        {image.size ? <span className="tag tag-meta">{formatSize(image.size)}</span> : null}
-                      </div>
-                    </div>
-                    <div className="image-card-action">
-                      {image.installed ? (
-                        <button type="button" className="btn btn-sm" disabled={Boolean(downloading)}
-                          title="删除已下载的镜像" onClick={() => void handleUninstallImage(image)}>
-                          <Trash2 size={14} />删除
-                        </button>
-                      ) : (
-                        <button type="button" className="btn btn-primary btn-sm" disabled={!env?.ready || Boolean(downloading)}
-                          onClick={() => void handleInstallImage(image)}>
-                          {downloading?.imageId === image.id ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-                          {downloading?.imageId === image.id ? '下载中' : '下载'}
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                ))}
-                {!filteredImages.length && (
-                  <div className="empty">
-                    <Download size={34} strokeWidth={1.4} />
-                    <p>{imagesLoading ? '正在获取官方镜像列表…' : (imageSearch || imageFilter === 'installed' ? '没有匹配的镜像' : '暂无可用镜像，请检查网络')}</p>
+                    <p>{search ? '没有匹配的设备' : '暂无设备，请先在「环境设置」下载 AAOS 系统镜像，再点击「新建设备」'}</p>
                   </div>
                 )}
               </div>
             </>
           ) : (
             <div className="settings-page">
-              <h2>环境设置</h2>
-              <p className="muted">首次安装 COSI 不会自动下载依赖；可在此配置各组件安装路径，再点击「一键安装依赖」（已安装组件会自动跳过）。留空使用默认目录。</p>
-              <label className="field">Android SDK 路径（留空使用 %LOCALAPPDATA%\COSI\sdk）
-                <input value={settings.sdkRoot} placeholder="例如 C:\Android\Sdk" onChange={e => setSettings({ ...settings, sdkRoot: e.target.value })} />
-              </label>
-              <label className="field">Java / JDK 路径（需 JDK 21 及以上，留空自动下载到默认目录）
-                <input value={settings.javaHome} placeholder="例如 C:\Program Files\Java\jdk-21" onChange={e => setSettings({ ...settings, javaHome: e.target.value })} />
-              </label>
-              <label className="field">command-line tools 路径（含 sdkmanager / avdmanager，留空使用 SDK 默认目录）
-                <input value={settings.cmdlineToolsPath} placeholder="例如 D:\Android\cmdline-tools\latest" onChange={e => setSettings({ ...settings, cmdlineToolsPath: e.target.value })} />
-              </label>
-              <label className="field">emulator 路径（模拟器引擎目录，留空使用 SDK 默认目录）
-                <input value={settings.emulatorPath} placeholder="例如 D:\Android\emulator" onChange={e => setSettings({ ...settings, emulatorPath: e.target.value })} />
-              </label>
-              <label className="field">platform-tools (ADB) 路径（留空使用 SDK 默认目录）
-                <input value={settings.platformToolsPath} placeholder="例如 D:\Android\platform-tools" onChange={e => setSettings({ ...settings, platformToolsPath: e.target.value })} />
-              </label>
-              <label className="field">AAOS 镜像存放路径（留空使用 SDK 下 system-images）
-                <input value={settings.imagesPath} placeholder="例如 D:\AAOS\system-images" onChange={e => setSettings({ ...settings, imagesPath: e.target.value })} />
-              </label>
-              <div className="row-actions">
-                <button type="button" className="btn btn-primary" onClick={() => void handleSaveSettings()}>
-                  {settingsSaved ? <Check size={15} /> : null}保存设置
-                </button>
-                <button type="button" className="btn" disabled={Boolean(envProgress)}
-                  onClick={() => void handleInstallDeps()}>
+              <div className="settings-intro">
+                <p className="muted">在此配置各组件安装路径，再点击「一键安装依赖」（已安装组件会自动跳过）。留空使用默认目录。
+                  <span className="auto-save">{settingsSaved ? '已自动保存' : '输入即自动保存'}</span>
+                </p>
+                <button type="button" className="btn" disabled={Boolean(envProgress)} onClick={() => void handleInstallDeps()}>
                   {envProgress ? <Loader2 size={14} className="spin" /> : <Download size={14} />}一键安装依赖
                 </button>
               </div>
@@ -462,6 +387,84 @@ export default function App() {
                 </div>
               )}
               {envError && <div className="error-box inline-error"><AlertCircle size={14} />{envError}</div>}
+
+              <label className="field">Android SDK 路径（留空使用 %LOCALAPPDATA%\COSI\sdk）
+                <input value={settings.sdkRoot} placeholder="例如 C:\Android\Sdk" onChange={e => updateSettings({ sdkRoot: e.target.value })} />
+              </label>
+              <label className="field">Java / JDK 路径（需 JDK 21 及以上，留空自动下载到默认目录）
+                <input value={settings.javaHome} placeholder="例如 C:\Program Files\Java\jdk-21" onChange={e => updateSettings({ javaHome: e.target.value })} />
+              </label>
+              <label className="field">command-line tools 路径（含 sdkmanager / avdmanager，留空使用 SDK 默认目录）
+                <input value={settings.cmdlineToolsPath} placeholder="例如 D:\Android\cmdline-tools\latest" onChange={e => updateSettings({ cmdlineToolsPath: e.target.value })} />
+              </label>
+              <label className="field">emulator 路径（模拟器引擎目录，留空使用 SDK 默认目录）
+                <input value={settings.emulatorPath} placeholder="例如 D:\Android\emulator" onChange={e => updateSettings({ emulatorPath: e.target.value })} />
+              </label>
+              <label className="field">platform-tools (ADB) 路径（留空使用 SDK 默认目录）
+                <input value={settings.platformToolsPath} placeholder="例如 D:\Android\platform-tools" onChange={e => updateSettings({ platformToolsPath: e.target.value })} />
+              </label>
+              <label className="field">AAOS 镜像存放路径（留空使用 SDK 下 system-images）
+                <input value={settings.imagesPath} placeholder="例如 D:\AAOS\system-images" onChange={e => updateSettings({ imagesPath: e.target.value })} />
+              </label>
+
+              <div className="image-section">
+                <div className="section-head">
+                  <h3>AAOS 系统镜像下载</h3>
+                  <div className="image-search">
+                    <Search size={15} />
+                    <input type="search" placeholder="搜索 Android 版本或镜像 ID" value={imageSearch} onChange={e => setImageSearch(e.target.value)} />
+                  </div>
+                </div>
+                {downloading && (
+                  <div className="download-card">
+                    <div className="download-card-head">
+                      <Download size={15} />
+                      <span>正在下载 Android {downloadingImage ? androidVersion(downloadingImage.api) : ''} 系统镜像 · {downloading.percent}%</span>
+                      <span className="mono">{downloading.message}</span>
+                    </div>
+                    <div className="progress"><div style={{ width: `${downloading.percent}%` }} /></div>
+                  </div>
+                )}
+                {imageError && <div className="error-box inline-error"><AlertCircle size={14} />{imageError}</div>}
+                {!env?.ready && (
+                  <div className="error-box inline-error"><AlertCircle size={14} />请先点击上方「一键安装依赖」后再下载系统镜像</div>
+                )}
+                <div className="image-cards">
+                  {filteredImages.map(image => (
+                    <article className="image-card" key={image.id}>
+                      <div className="image-card-main">
+                        <div className="image-card-title">
+                          Android {androidVersion(image.api)} · {image.play ? 'Google Play' : 'Google APIs'}
+                          <span className={`tag ${image.installed ? 'tag-installed' : 'tag-download'}`}>
+                            {image.installed ? '已下载' : '待下载'}
+                          </span>
+                        </div>
+                        <div className="image-card-id mono">{image.id}</div>
+                        <div className="image-card-tags">
+                          <span className="tag">{image.abi}</span>
+                          {image.size ? <span className="tag tag-meta">{formatSize(image.size)}</span> : null}
+                        </div>
+                      </div>
+                      <div className="image-card-action">
+                        {image.installed ? (
+                          <button type="button" className="btn btn-sm" disabled={Boolean(downloading)}
+                            title="删除已下载的镜像" onClick={() => void handleUninstallImage(image)}>
+                            <Trash2 size={14} />删除
+                          </button>
+                        ) : (
+                          <button type="button" className="btn btn-primary btn-sm" disabled={!env?.ready || Boolean(downloading)}
+                            onClick={() => void handleInstallImage(image)}>
+                            {downloading?.imageId === image.id ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                            {downloading?.imageId === image.id ? '下载中' : '下载'}
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                  {!filteredImages.length && <div className="image-empty">{imagesLoading ? '正在获取官方镜像列表…' : '没有匹配的镜像'}</div>}
+                </div>
+              </div>
+
               <div className="env-detail">
                 {envRows.map(row => (
                   <div key={row.label}>
@@ -473,19 +476,6 @@ export default function App() {
                   </div>
                 ))}
               </div>
-              {devices.length > 0 && (
-                <div className="manage-devices">
-                  <h3>已创建设备</h3>
-                  {devices.map(d => (
-                    <div className="manage-row" key={d.id}>
-                      <span>{d.name}</span>
-                      <span className="mono muted">{d.imageId}</span>
-                      <button type="button" className="btn btn-sm" disabled={d.running}
-                        onClick={async () => { await api.deleteDevice(d.id); await refreshImages(); notify('已删除设备'); }}>删除</button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </main>
@@ -495,8 +485,8 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => busyId ? null : setCreating(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <header className="modal-head">
-              <h2>新建设备</h2>
-              <button type="button" className="icon-btn" onClick={() => setCreating(false)} disabled={busyId === '__create__'}><X size={17} /></button>
+              <h2>{editingId ? '编辑设备' : '新建设备'}</h2>
+              <button type="button" className="icon-btn" onClick={() => setCreating(false)} disabled={Boolean(busyId)}><X size={17} /></button>
             </header>
             <div className="modal-body">
               <label className="field">设备名称
@@ -510,15 +500,15 @@ export default function App() {
               <div className="image-list">
                 {installedImages.map(image => (
                   <button type="button" key={image.id}
-                    className={`image-item${selectedImage === image.id ? ' selected' : ''}`}
-                    onClick={() => setSelectedImage(image.id)}>
+                    className={`image-item${form.imageId === image.id ? ' selected' : ''}`}
+                    onClick={() => setForm(prev => ({ ...prev, imageId: image.id }))}>
                     <div className="image-main">
                       <strong>Android {androidVersion(image.api)} · {image.play ? 'Google Play' : 'Google APIs'}</strong>
                       <span className="mono muted">{image.id}</span>
                     </div>
                     <div className="image-tags">
                       <span className="tag">{image.abi}</span>
-                      {selectedImage === image.id && <Check size={15} className="check" />}
+                      {form.imageId === image.id && <Check size={15} className="check" />}
                     </div>
                   </button>
                 ))}
@@ -526,7 +516,7 @@ export default function App() {
                   <div className="image-empty">
                     {imagesLoading ? '正在获取已下载镜像…' : '还没有已下载的 AAOS 系统镜像'}
                     {!imagesLoading && (
-                      <div><button type="button" className="link-btn" onClick={() => { setCreating(false); setTab('images'); }}>前往「镜像」页面下载</button></div>
+                      <div><button type="button" className="link-btn" onClick={() => { setCreating(false); setTab('settings'); }}>前往「环境设置」下载</button></div>
                     )}
                   </div>
                 )}
@@ -538,6 +528,8 @@ export default function App() {
                     if (preset) setForm({ ...form, width: preset.width, height: preset.height, dpi: preset.dpi });
                   }}>
                     {RESOLUTIONS.map(r => <option key={`${r.width}x${r.height}`} value={`${r.width}x${r.height}`}>{r.label}</option>)}
+                    {!RESOLUTIONS.some(r => r.width === form.width && r.height === form.height) &&
+                      <option value={`${form.width}x${form.height}`}>{form.width} × {form.height}（自定义）</option>}
                   </select>
                 </label>
                 <label className="field">DPI
@@ -563,11 +555,11 @@ export default function App() {
               {createError && <div className="error-box"><AlertCircle size={14} />{createError}</div>}
             </div>
             <footer className="modal-foot">
-              <button type="button" className="btn" disabled={busyId === '__create__'} onClick={() => setCreating(false)}>取消</button>
-              <button type="button" className="link-btn" style={{ marginRight: 'auto' }} onClick={() => { setCreating(false); setTab('images'); }}>去镜像页下载</button>
-              <button type="button" className="btn btn-primary" disabled={!form.imageId || busyId === '__create__'} onClick={() => void handleCreate()}>
-                {busyId === '__create__' ? <Loader2 size={15} className="spin" /> : null}
-                创建设备
+              <button type="button" className="btn" disabled={Boolean(busyId)} onClick={() => setCreating(false)}>取消</button>
+              {!editingId && <button type="button" className="link-btn" style={{ marginRight: 'auto' }} onClick={() => { setCreating(false); setTab('settings'); }}>去环境设置下载</button>}
+              <button type="button" className="btn btn-primary" disabled={!form.imageId || Boolean(busyId)} onClick={() => void handleSubmit()}>
+                {busyId ? <Loader2 size={15} className="spin" /> : null}
+                {editingId ? '保存修改' : '创建设备'}
               </button>
             </footer>
           </div>

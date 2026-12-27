@@ -158,17 +158,21 @@ function buildEnv(settings) {
   const root = sdkRoot(settings);
   const java = findJavaHome(settings);
   const env = { ...process.env };
+  delete env.Path; // Windows 下统一 PATH 键名，避免大小写重复导致解析异常
   env.ANDROID_HOME = root;
   env.ANDROID_SDK_ROOT = root;
   env.ANDROID_AVD_HOME = avdHome();
   env.JAVA_HOME = java || env.JAVA_HOME || '';
   const emuDir = emulatorDir(settings);
   const ptDir = platformToolsDir(settings);
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   const paths = [
     java && path.join(java, 'bin'),
     cmdlineToolsBin(settings),
     /\.exe$/i.test(emuDir) ? path.dirname(emuDir) : emuDir,
     /\.exe$/i.test(ptDir) ? path.dirname(ptDir) : ptDir,
+    path.join(sysRoot, 'System32'),
+    path.join(sysRoot, 'System32', 'Wbem'),
   ].filter(Boolean);
   env.PATH = [...paths, env.PATH || ''].join(path.delimiter);
   return env;
@@ -181,7 +185,9 @@ function run(exe, args, options = {}) {
     let child;
     if (/\.(bat|cmd)$/i.test(exe)) {
       const line = [quote(exe), ...args.map(quote)].join(' ');
-      child = spawn('cmd.exe', ['/d', '/s', '/c', line], spawnOpts);
+      // 用绝对路径 cmd.exe 避免 PATH 解析失败；windowsVerbatimArguments 防止 Node 转义行内引号
+      const comspec = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+      child = spawn(comspec, ['/d', '/c', 'call ' + line], { ...spawnOpts, windowsVerbatimArguments: true });
     } else {
       child = spawn(exe, args, spawnOpts);
     }
@@ -538,9 +544,61 @@ function findSystemImageArchive(xml, imageId) {
   return null;
 }
 
+const REPO_NS = 'xmlns:ns2="http://schemas.android.com/repository/android/common/02" '
+  + 'xmlns:ns3="http://schemas.android.com/repository/android/common/01" '
+  + 'xmlns:ns4="http://schemas.android.com/repository/android/generic/01" '
+  + 'xmlns:ns5="http://schemas.android.com/repository/android/generic/02" '
+  + 'xmlns:ns6="http://schemas.android.com/sdk/android/repo/repository2/04" '
+  + 'xmlns:ns7="http://schemas.android.com/sdk/android/repo/repository2/01" '
+  + 'xmlns:ns8="http://schemas.android.com/sdk/android/repo/repository2/02" '
+  + 'xmlns:ns9="http://schemas.android.com/sdk/android/repo/repository2/03" '
+  + 'xmlns:ns10="http://schemas.android.com/sdk/android/repo/addon2/01" '
+  + 'xmlns:ns11="http://schemas.android.com/sdk/android/repo/addon2/02" '
+  + 'xmlns:ns12="http://schemas.android.com/sdk/android/repo/addon2/03" '
+  + 'xmlns:ns13="http://schemas.android.com/sdk/android/repo/addon2/04" '
+  + 'xmlns:ns14="http://schemas.android.com/sdk/android/repo/sys-img2/05" '
+  + 'xmlns:ns15="http://schemas.android.com/sdk/android/repo/sys-img2/04" '
+  + 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+  + 'xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/04"';
+
+// avdmanager 只识别 <repository><localPackage> 格式，不能直接用远端 <package> 结构
 function writePackageXml(dir, imageId, body) {
-  const text = `<?xml version="1.0" encoding="UTF-8"?>\n<package>\n  <path>${imageId}</path>\n${body.trim()}\n</package>\n`;
+  const inner = body
+    .replace(/<archives>[\s\S]*?<\/archives>/g, '')
+    .replace(/<channelRef\b[^>]*\/>/g, '')
+    .trim();
+  const text = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ns2:repository ${REPO_NS}><license id="android-sdk-license" type="text"/><license id="android-sdk-preview-license" type="text"/><localPackage path="${imageId}" obsolete="false">${inner}</localPackage></ns2:repository>\n`;
   fs.writeFileSync(path.join(dir, 'package.xml'), text, 'utf8');
+}
+
+// 兼容转换旧版本写出的 <package><path> 格式
+function repairPackageXml(dir) {
+  const file = path.join(dir, 'package.xml');
+  if (!fs.existsSync(file)) return;
+  const text = fs.readFileSync(file, 'utf8');
+  const pathMatch = text.match(/<path>([^<]+)<\/path>/);
+  if (!pathMatch) return; // 已是 repository 格式
+  const imageId = pathMatch[1].trim();
+  const inner = text
+    .replace(/<\?xml[\s\S]*?\?>/, '')
+    .replace(/<package\b[^>]*>/, '')
+    .replace(/<\/package>/, '')
+    .replace(/<path>[\s\S]*?<\/path>/, '')
+    .replace(/<archives>[\s\S]*?<\/archives>/g, '')
+    .replace(/<channelRef\b[^>]*\/>/g, '')
+    .trim();
+  writePackageXml(dir, imageId, inner);
+  return;
+}
+
+function ensurePackageLicenses(dir) {
+  const file = path.join(dir, 'package.xml');
+  if (!fs.existsSync(file)) return;
+  const text = fs.readFileSync(file, 'utf8');
+  if (text.includes('<uses-license') && !text.includes('<license id="android-sdk-preview-license"')) {
+    const fixed = text.replace(/<localPackage\b/, '<license id="android-sdk-license" type="text"/><license id="android-sdk-preview-license" type="text"/><localPackage');
+    fs.writeFileSync(file, fixed, 'utf8');
+  }
 }
 
 async function installImage(settings, imageId, report = () => {}) {
@@ -610,6 +668,74 @@ function updateConfigIni(iniPath, values) {
   fs.writeFileSync(iniPath, text, 'utf8');
 }
 
+// 按 AOSP device/generic/car/tools/create_avd_config.sh 官方格式直接生成 AVD，绕开已废弃且会联网卡住的 avdmanager
+function writeAvdFiles(settings, id, input, name, api, tag, abi, abiDir) {
+  const home = avdHome();
+  const avdDir = ensureDir(path.join(home, `${id}.avd`));
+  const width = Number(input.width) || 1408;
+  const height = Number(input.height) || 792;
+  const landscape = width >= height;
+  const config = {
+    'avd.ini.encoding': 'UTF-8',
+    'AvdId': id,
+    'avd.ini.displayname': name,
+    'image.sysdir.1': abiDir.replace(/\\/g, '/').replace(/\/?$/, '/'),
+    'abi.type': abi,
+    'hw.cpu.arch': abi,
+    'hw.cpu.ncore': Number(input.cpuCores) || 2,
+    'hw.ramSize': Math.round((Number(input.ramGb) || 2) * 1024),
+    'hw.lcd.width': width,
+    'hw.lcd.height': height,
+    'hw.lcd.density': Number(input.dpi) || 160,
+    'hw.initialOrientation': landscape ? 'landscape' : 'portrait',
+    'hw.device.manufacturer': 'google',
+    'hw.device.name': 'hawk',
+    'hw.device.hash2': 'MD5:1fdb01985c7b4d7c19ec309cc238b0f9',
+    'tag.id': tag.includes('playstore') ? 'google_apis_playstore' : 'android-automotive',
+    'tag.display': tag.includes('playstore') ? 'Google Play' : 'Automotive',
+    'disk.dataPartition.size': '6442450944',
+    'fastboot.forceChosenSnapshotBoot': 'no',
+    'fastboot.forceColdBoot': 'no',
+    'fastboot.forceFastBoot': 'yes',
+    'hw.accelerometer': 'no',
+    'hw.arc': 'false',
+    'hw.audioInput': 'yes',
+    'hw.audioOutput': 'yes',
+    'hw.battery': 'no',
+    'hw.camera.back': 'None',
+    'hw.camera.front': 'None',
+    'hw.dPad': 'no',
+    'hw.gps': 'yes',
+    'hw.gpu.enabled': 'yes',
+    'hw.gpu.mode': 'auto',
+    'hw.keyboard': 'yes',
+    'hw.keyboard.charmap': 'qwerty2',
+    'hw.keyboard.lid': 'false',
+    'hw.mainKeys': 'no',
+    'hw.sdCard': 'no',
+    'hw.sensors.orientation': 'no',
+    'hw.sensors.proximity': 'no',
+    'hw.trackBall': 'no',
+    'runtime.network.latency': 'none',
+    'runtime.network.speed': 'full',
+    'cosi.display_name': name,
+  };
+  // 保留用户已有 AVD 的额外字段（如 userdata.img 路径等）
+  const ini = path.join(avdDir, 'config.ini');
+  const existing = fs.existsSync(ini) ? fs.readFileSync(ini, 'utf8') : '';
+  const lines = existing.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'));
+  for (const line of lines) {
+    const idx = line.indexOf('=');
+    if (idx > 0) {
+      const key = line.slice(0, idx).trim();
+      if (!(key in config)) config[key] = line.slice(idx + 1).trim();
+    }
+  }
+  fs.writeFileSync(ini, Object.entries(config).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', 'utf8');
+  fs.writeFileSync(path.join(home, `${id}.ini`),
+    `avd.ini.encoding=UTF-8\npath=${avdDir}\npath.rel=avd/${id}.avd\n`, 'utf8');
+}
+
 async function createDevice(settings, input) {
   const name = String(input.name || '').trim();
   if (!name) throw new Error('请输入设备名称');
@@ -620,26 +746,12 @@ async function createDevice(settings, input) {
   const api = parts[1] || '';
   const tag = parts[2] || '';
   const abi = parts[3] || 'x86_64';
-  const installedMarker = path.join(imagesDir(settings), api, tag, abi, 'package.xml');
-  if (!fs.existsSync(installedMarker)) throw new Error('该镜像尚未下载，请先在「镜像」页面下载');
+  const abiDir = path.join(imagesDir(settings), api, tag, abi);
+  if (!fs.existsSync(path.join(abiDir, 'package.xml'))) throw new Error('该镜像尚未下载，请先在「镜像」页面下载');
+  repairPackageXml(abiDir);
+  ensurePackageLicenses(abiDir);
   ensureImagesLink(settings);
-  const env = buildEnv(settings);
-  await run(avdmanagerPath(settings), ['create', 'avd', '-n', id, '-k', imageId, '--force'], { env });
-  const ini = path.join(avdHome(), `${id}.avd`, 'config.ini');
-  updateConfigIni(ini, {
-    'hw.lcd.width': input.width || 1408,
-    'hw.lcd.height': input.height || 792,
-    'hw.lcd.density': input.dpi || 160,
-    'hw.ramSize': Math.round((Number(input.ramGb) || 2) * 1024),
-    'hw.cpu.ncore': Number(input.cpuCores) || 2,
-    'hw.keyboard': 'yes',
-    'hw.gpu.enabled': 'yes',
-    'hw.gpu.mode': 'auto',
-    'hw.audioOutput': 'yes',
-    'hw.audioInput': 'yes',
-    'cosi.display_name': name,
-    'hw.device.name': 'Automotive (1408p landscape)',
-  });
+  writeAvdFiles(settings, id, input, name, api, tag, abi, abiDir);
   const state = loadState();
   const device = {
     id, name, imageId, api, tag, abi,
@@ -652,6 +764,47 @@ async function createDevice(settings, input) {
     createdAt: new Date().toISOString(),
   };
   state.devices.push(device);
+  saveState(state);
+  return device;
+}
+
+async function updateDevice(settings, id, input) {
+  const state = loadState();
+  const device = state.devices.find(d => d.id === id);
+  if (!device) throw new Error('设备不存在');
+  if (runningProcess(id)) throw new Error('请先停止设备再编辑配置');
+  const name = String(input.name || '').trim();
+  if (!name) throw new Error('请输入设备名称');
+  const imageId = String(input.imageId || device.imageId).trim();
+  if (!imageId.includes('android-automotive')) throw new Error('请选择官方 AAOS 系统镜像');
+  const parts = imageId.split(';');
+  const api = parts[1] || device.api;
+  const tag = parts[2] || device.tag;
+  const abi = parts[3] || device.abi || 'x86_64';
+  const abiDir = path.join(imagesDir(settings), api, tag, abi);
+  if (!fs.existsSync(path.join(abiDir, 'package.xml'))) throw new Error('该镜像尚未下载，请先在设置页下载');
+  repairPackageXml(abiDir);
+  ensurePackageLicenses(abiDir);
+  ensureImagesLink(settings);
+  writeAvdFiles(settings, id, {
+    width: input.width ?? device.width,
+    height: input.height ?? device.height,
+    dpi: input.dpi ?? device.dpi,
+    ramGb: input.ramGb ?? device.ramGb,
+    cpuCores: input.cpuCores ?? device.cpuCores,
+  }, name, api, tag, abi, abiDir);
+  Object.assign(device, {
+    name,
+    imageId,
+    api,
+    tag,
+    abi,
+    width: Number(input.width) || device.width,
+    height: Number(input.height) || device.height,
+    dpi: Number(input.dpi) || device.dpi,
+    ramGb: Number(input.ramGb) || device.ramGb,
+    cpuCores: Number(input.cpuCores) || device.cpuCores,
+  });
   saveState(state);
   return device;
 }
@@ -705,7 +858,7 @@ async function stopDevice(settings, id) {
       child.once('close', () => { clearTimeout(timer); resolve(); });
     });
     if (runningProcess(id)) {
-      await run('taskkill', ['/PID', String(pid), '/T', '/F'], { allowFailure: true });
+      await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { allowFailure: true });
       processes.delete(id);
     }
   }
@@ -766,6 +919,7 @@ module.exports = {
   installImage,
   uninstallImage,
   createDevice,
+  updateDevice,
   startDevice,
   stopDevice,
   deviceStatuses,

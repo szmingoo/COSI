@@ -137,6 +137,12 @@ function registerIpc() {
     await pushStatus();
     return device;
   });
+  ipcMain.handle('devices:update', async (_e, id, input) => {
+    await requireDependencies();
+    const device = await sdk.updateDevice(currentSettings(), id, input);
+    await pushStatus();
+    return device;
+  });
   ipcMain.handle('devices:start', async (_e, id) => {
     await requireDependencies();
     const result = await sdk.startDevice(currentSettings(), id);

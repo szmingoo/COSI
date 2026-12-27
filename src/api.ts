@@ -14,6 +14,7 @@ export const api = {
   uninstallImage: (imageId: string) => invoke<ImageOption[]>('images:uninstall', imageId),
   devices: () => invoke<Device[]>('devices:list'),
   createDevice: (input: NewDeviceInput) => invoke<Device>('devices:create', input),
+  updateDevice: (id: string, input: NewDeviceInput) => invoke<Device>('devices:update', id, input),
   startDevice: (id: string) => invoke<{ started: boolean }>('devices:start', id),
   stopDevice: (id: string) => invoke<{ stopped: boolean }>('devices:stop', id),
   deleteDevice: (id: string) => invoke<{ deleted: boolean }>('devices:delete', id),
