@@ -23,6 +23,8 @@ export const api = {
     invoke<ForwardInfo>('forwards:start', deviceId, options || {}),
   stopForward: (id: string) => invoke<{ stopped: boolean }>('forwards:stop', id),
   lanIps: () => invoke<string[]>('host:lan-ips'),
+  version: () => invoke<string>('app:version'),
+  arrangeWindows: () => invoke<number>('windows:arrange'),
   settings: () => invoke<Settings>('settings:get'),
   saveSettings: (patch: Partial<Settings>) => invoke<Settings>('settings:save', patch),
   onEnvProgress: (fn: (p: Progress) => void) => on<Progress>('env:progress', fn),

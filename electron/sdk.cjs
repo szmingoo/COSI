@@ -842,6 +842,12 @@ function runningProcess(id) {
   return null;
 }
 
+function runningProcesses() {
+  return [...processes.entries()]
+    .filter(([, child]) => child && child.exitCode === null && !child.killed)
+    .map(([id, child]) => ({ id, pid: child.pid }));
+}
+
 async function startDevice(settings, id) {
   const state = await reconcileDevices(settings);
   const device = state.devices.find(d => d.id === id);
@@ -1037,4 +1043,5 @@ module.exports = {
   deviceStatuses,
   deleteDevice,
   runningProcess,
+  runningProcesses,
 };

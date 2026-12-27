@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, CarFront, Check, ChevronDown, Copy, Cpu, Download,
-  HardDrive, Loader2, Minus, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, Settings,
-  Square, Trash2, X,
+  AlertCircle, ArrowDownAZ, ArrowDownUp, CarFront, Check, ChevronDown, Clock, Columns2, Copy, Cpu, Download,
+  HardDrive, Info, Layers, LayoutGrid, List, ListOrdered, Loader2, Menu, Minus, Monitor, MoreHorizontal, Network, Pencil, Play, Plus, Power,
+  RefreshCw, Search, Settings, Square, Trash2, X,
 } from 'lucide-react';
 import { api } from './api';
 import type { Device, EnvStatus, ForwardInfo, ImageOption, NewDeviceInput, Progress, Settings as AppSettings } from './types';
@@ -70,6 +70,18 @@ export default function App() {
   const [envError, setEnvError] = useState('');
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [sortBy, setSortBy] = useState<'time' | 'number' | 'name'>('time');
+  const [sortDesc, setSortDesc] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'card' | 'list'>('card');
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchMoreOpen, setBatchMoreOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.0.1');
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState('');
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -124,6 +136,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el) return;
+      if (!el.closest('.dropdown-wrap')) { setSortOpen(false); setBatchMoreOpen(false); setRowMenuId(null); }
+      if (!el.closest('.menu-wrap')) setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  useEffect(() => {
     const off1 = api.onEnvProgress(p => { setEnvProgress(p); setEnvError(''); });
     const off2 = api.onEnvStatus(s => { setEnv(s); setEnvProgress(null); });
     const off3 = api.onEnvError(e => { setEnvError(e.message); setEnvProgress(null); });
@@ -137,6 +160,7 @@ export default function App() {
     void api.settings().then(setSettings).catch(() => {});
     void api.forwards().then(setForwards).catch(() => {});
     void api.lanIps().then(setLanIps).catch(() => {});
+    void api.version().then(setAppVersion).catch(() => {});
     void refreshImages();
     api.ready();
     return () => {
@@ -201,8 +225,66 @@ export default function App() {
   const canCreateFromEmpty = Boolean(env?.ready && installedImages.length && !envProgress && !downloading);
   const filtered = useMemo(() => {
     const key = search.trim().toLowerCase();
-    return devices.filter(d => !key || [d.name, d.id, d.imageId].some(v => (v || '').toLowerCase().includes(key)));
-  }, [devices, search]);
+    const list = devices.filter(d => !key || [d.name, d.id, d.imageId].some(v => (v || '').toLowerCase().includes(key)));
+    const dir = sortDesc ? -1 : 1;
+    return list.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'time') cmp = (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0);
+      else if (sortBy === 'number') cmp = (a.adbPort || 0) - (b.adbPort || 0);
+      else cmp = (a.name || '').localeCompare(b.name || '', 'zh-CN');
+      return cmp * dir;
+    });
+  }, [devices, search, sortBy, sortDesc]);
+
+  const deviceNumbers = useMemo(() => {
+    const map = new Map<string, number>();
+    [...devices].sort((a, b) => (a.adbPort || 0) - (b.adbPort || 0)).forEach((d, i) => map.set(d.id, i));
+    return map;
+  }, [devices]);
+  const selectedDevices = useMemo(() => filtered.filter(d => selectedIds.includes(d.id)), [filtered, selectedIds]);
+  const allSelected = filtered.length > 0 && filtered.every(d => selectedIds.includes(d.id));
+
+  const toggleSelect = (id: string) => setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  const toggleSelectAll = () => setSelectedIds(allSelected ? [] : filtered.map(d => d.id));
+  const pickSort = (key: 'time' | 'number' | 'name') => {
+    if (sortBy === key) setSortDesc(v => !v);
+    else { setSortBy(key); setSortDesc(false); }
+    setSortOpen(false);
+  };
+
+  const runBatch = async (label: string, targets: Device[], action: (d: Device) => Promise<unknown>) => {
+    if (!targets.length) { notify(`没有可${label}的设备`); return; }
+    setBatchBusy(true);
+    let ok = 0, fail = 0;
+    for (const d of targets) {
+      try { await action(d); ok++; }
+      catch (err) { fail++; }
+    }
+    await refreshDevices();
+    setBatchBusy(false);
+    notify(fail ? `${label}完成 ${ok} 台，${fail} 台失败` : `已${label} ${ok} 台设备`);
+  };
+
+  const batchStart = async () => {
+    if (!env?.ready) { notify('请到环境配置页面安装所需依赖'); return; }
+    await runBatch('启动', selectedDevices.filter(d => !d.running), d => api.startDevice(d.id));
+  };
+  const batchStop = async () => {
+    await runBatch('关闭', selectedDevices.filter(d => d.running), d => api.stopDevice(d.id));
+  };
+  const batchDelete = async () => {
+    const targets = selectedDevices.filter(d => !d.running);
+    const skipped = selectedDevices.length - targets.length;
+    if (skipped) notify(`已跳过 ${skipped} 台运行中的设备`);
+    await runBatch('删除', targets, d => api.deleteDevice(d.id));
+    setSelectedIds([]);
+  };
+  const handleArrangeWindows = async () => {
+    try {
+      const n = await api.arrangeWindows();
+      notify(n ? `已排列 ${n} 个模拟器窗口` : '未找到可排列的模拟器窗口');
+    } catch (err) { notify(`排列窗口失败：${String(err)}`); }
+  };
 
   const handleToggle = async (device: Device) => {
     if (!env?.ready) { notify('请到环境设置页面安装所需依赖'); return; }
@@ -366,6 +448,20 @@ export default function App() {
           <span className="brand-sub">Android Automotive 模拟器</span>
         </div>
         <div className="titlebar-actions">
+          <div className="menu-wrap">
+            <button type="button" className={`menu-btn${menuOpen ? ' active' : ''}`} title="菜单"
+              aria-label="菜单" onClick={() => setMenuOpen(v => !v)}><Menu size={17} /></button>
+            {menuOpen && (
+              <div className="titlebar-menu">
+                <button type="button" onClick={() => { setMenuOpen(false); setTab('settings'); }}>
+                  <Settings size={15} /><span>设置</span>
+                </button>
+                <button type="button" onClick={() => { setMenuOpen(false); setAboutOpen(true); }}>
+                  <Info size={15} /><span>关于</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button type="button" onClick={() => void api.minimize()} title="最小化"><Minus size={15} /></button>
           <button type="button" className="close" onClick={() => void api.close()} title="关闭"><X size={15} /></button>
         </div>
@@ -376,25 +472,83 @@ export default function App() {
           <button type="button" className={`side-item${tab === 'devices' ? ' active' : ''}`} onClick={() => setTab('devices')} title="设备">
             <Monitor size={19} strokeWidth={1.8} /><span>设备</span>
           </button>
-          <button type="button" className={`side-item${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')} title="设置">
-            <Settings size={19} strokeWidth={1.8} /><span>设置</span>
-          </button>
         </nav>
 
         <main className="content">
           {tab === 'devices' ? (
             <>
               {devices.length > 0 && <div className="toolbar">
-                <button type="button" className="btn btn-primary" disabled={busyId === '__create__'} onClick={openCreate}>
-                  <Plus size={16} />新建设备
-                </button>
-                <button type="button" className={`btn btn-ghost search-toggle${searchOpen ? ' active' : ''}`}
-                  title="搜索设备" aria-label="搜索设备" onClick={() => {
-                    if (searchOpen) setSearch('');
-                    setSearchOpen(open => !open);
-                  }}><Search size={17} /></button>
+                {batchMode ? (
+                  <>
+                    <label className="batch-all">
+                      <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
+                      <span>全选</span>
+                    </label>
+                    <button type="button" className="btn" disabled={batchBusy} onClick={() => void batchStart()}>
+                      <Play size={14} />启动
+                    </button>
+                    <button type="button" className="btn" disabled={batchBusy} onClick={() => void batchStop()}>
+                      <Power size={14} />关闭
+                    </button>
+                    <div className="dropdown-wrap">
+                      <button type="button" className="btn" disabled={batchBusy} onClick={() => setBatchMoreOpen(v => !v)}>
+                        <MoreHorizontal size={14} />更多
+                      </button>
+                      {batchMoreOpen && <div className="dropdown-menu batch-more-menu">
+                        <button type="button" className="danger" disabled={batchBusy}
+                          onClick={() => { setBatchMoreOpen(false); void batchDelete(); }}>
+                          <Trash2 size={14} />删除选中设备
+                        </button>
+                      </div>}
+                    </div>
+                    <button type="button" className="btn btn-primary batch-cancel"
+                      onClick={() => { setBatchMode(false); setSelectedIds([]); setBatchMoreOpen(false); }}>
+                      <X size={14} />取消批量操作
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="btn btn-primary" disabled={busyId === '__create__'} onClick={openCreate}>
+                      <Plus size={16} />新建设备
+                    </button>
+                    <button type="button" className="btn" onClick={() => { setBatchMode(true); setSelectedIds([]); setSearchOpen(false); }}>
+                      <Layers size={15} />批量操作
+                    </button>
+                    <button type="button" className="btn" disabled={batchBusy} onClick={() => void handleArrangeWindows()}>
+                      <Columns2 size={15} />排列窗口
+                    </button>
+                    <div className="toolbar-right">
+                      <button type="button" className={`btn btn-ghost${searchOpen ? ' active' : ''}`}
+                        title="搜索设备" aria-label="搜索设备" onClick={() => {
+                          if (searchOpen) setSearch('');
+                          setSearchOpen(open => !open);
+                        }}><Search size={17} /></button>
+                      <div className="dropdown-wrap">
+                        <button type="button" className={`btn btn-ghost${sortOpen ? ' active' : ''}`}
+                          title="排序" aria-label="排序" onClick={() => setSortOpen(v => !v)}><ArrowDownUp size={16} /></button>
+                        {sortOpen && <div className="dropdown-menu sort-menu">
+                          <button type="button" className={sortBy === 'time' ? 'active' : ''} onClick={() => pickSort('time')}>
+                            <Clock size={14} /><span>按时间排序</span>{sortBy === 'time' && <i>{sortDesc ? '↓' : '↑'}</i>}
+                          </button>
+                          <button type="button" className={sortBy === 'number' ? 'active' : ''} onClick={() => pickSort('number')}>
+                            <ListOrdered size={14} /><span>按编号排序</span>{sortBy === 'number' && <i>{sortDesc ? '↓' : '↑'}</i>}
+                          </button>
+                          <button type="button" className={sortBy === 'name' ? 'active' : ''} onClick={() => pickSort('name')}>
+                            <ArrowDownAZ size={14} /><span>按名称排序</span>{sortBy === 'name' && <i>{sortDesc ? '↓' : '↑'}</i>}
+                          </button>
+                        </div>}
+                      </div>
+                      <div className="view-switch">
+                        <button type="button" className={viewMode === 'card' ? 'active' : ''} title="卡片视图"
+                          aria-label="卡片视图" onClick={() => setViewMode('card')}><LayoutGrid size={15} /></button>
+                        <button type="button" className={viewMode === 'list' ? 'active' : ''} title="列表视图"
+                          aria-label="列表视图" onClick={() => setViewMode('list')}><List size={15} /></button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>}
-              {searchOpen && devices.length > 0 && <div className="search-popover">
+              {searchOpen && !batchMode && devices.length > 0 && <div className="search-popover">
                 <div className="search-box">
                   <Search size={15} />
                   <input autoFocus type="search" placeholder="输入设备名称" value={search}
@@ -416,62 +570,99 @@ export default function App() {
                 </div>
               )}
 
-              <div className="device-list">
-                {filtered.map((device, index) => (
-                  <article className="device-row" key={device.id}>
-                    <div className="device-thumb">
-                      <CarThumbnail screenshot={device.screenshot} running={device.running} />
-                      <span className="thumb-index">#{index}</span>
-                    </div>
-                    <div className="device-info">
-                      <div className="device-name-line">
-                        <h3>{device.name}</h3>
-                        <span className={`status-pill${device.running ? ' running' : ''}`}>
-                          <i />{device.running ? '运行中' : '未开机'}
-                        </span>
+              <div className={`device-list${viewMode === 'list' ? ' list-view' : ''}`}>
+                {filtered.map(device => {
+                  const checked = selectedIds.includes(device.id);
+                  const no = deviceNumbers.get(device.id) ?? 0;
+                  return viewMode === 'card' ? (
+                    <article className={`device-row${checked ? ' selected' : ''}`} key={device.id}>
+                      {batchMode && <input type="checkbox" className="batch-check" checked={checked}
+                        onChange={() => toggleSelect(device.id)} aria-label={`选择 ${device.name}`} />}
+                      <div className="device-thumb">
+                        <CarThumbnail screenshot={device.screenshot} running={device.running} />
+                        <span className="thumb-index">#{no}</span>
                       </div>
-                      <div className="tag-row">
-                        <span className="tag tag-android">Android {androidVersion(device.api)}</span>
-                        <span className="tag">{device.cpuCores} 核</span>
-                        <span className="tag">{device.ramGb} GB</span>
-                        <span className="tag tag-meta">{device.width} × {device.height} | {device.dpi} DPI</span>
-                      </div>
-                      <div className="device-sub mono">
-                        {device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}
-                        {device.adbTcpPort ? ` (TCP ${device.adbTcpPort})` : ''} · IP {device.guestIp || '10.0.2.15'}
-                        {device.hostIp ? ` → 宿主机 ${device.hostIp}` : ''}
-                      </div>
-                      {forwards.filter(f => f.deviceId === device.id).map(f => (
-                        <div className="device-forward-line mono" key={f.id}>
-                          <Network size={12} />
-                          <span>{f.kind === 'adb' ? 'ADB 局域网' : `车机 ${f.guestPort} 端口`}：{f.address}</span>
-                          <button type="button" className="link-btn" onClick={() => void copyText(f.usage)} title="复制访问命令/地址">
-                            <Copy size={11} />复制
-                          </button>
+                      <div className="device-info">
+                        <div className="device-name-line">
+                          <h3>{device.name}</h3>
+                          <span className={`status-pill${device.running ? ' running' : ''}`}>
+                            <i />{device.running ? '运行中' : '未开机'}
+                          </span>
                         </div>
-                      ))}
-                    </div>
-                    <div className="device-control">
-                      <div className="row-buttons">
-                        <button type="button" className="icon-action" title={device.running ? '配置局域网端口转发' : '请先启动设备再配置端口转发'}
-                          disabled={!device.running || busyId === device.id}
-                          onClick={() => openForward(device)}><Network size={15} /></button>
-                        <button type="button" className="icon-action" title={device.running ? '请先停止设备再编辑' : '编辑设备'}
-                          disabled={device.running || busyId === device.id}
-                          onClick={() => openEdit(device)}><Pencil size={15} /></button>
-                        <button type="button" className="icon-action danger" title={device.running ? '请先停止设备再删除' : '删除设备'}
-                          disabled={device.running || busyId === device.id}
-                          onClick={() => void handleDelete(device)}><Trash2 size={15} /></button>
+                        <div className="tag-row">
+                          <span className="tag tag-android">Android {androidVersion(device.api)}</span>
+                          <span className="tag">{device.cpuCores} 核</span>
+                          <span className="tag">{device.ramGb} GB</span>
+                          <span className="tag tag-meta">{device.width} × {device.height} | {device.dpi} DPI</span>
+                        </div>
+                        <div className="device-sub mono">
+                          {device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}
+                          {device.adbTcpPort ? ` (TCP ${device.adbTcpPort})` : ''} · IP {device.guestIp || '10.0.2.15'}
+                          {device.hostIp ? ` → 宿主机 ${device.hostIp}` : ''}
+                        </div>
+                        {forwards.filter(f => f.deviceId === device.id).map(f => (
+                          <div className="device-forward-line mono" key={f.id}>
+                            <Network size={12} />
+                            <span>{f.kind === 'adb' ? 'ADB 局域网' : `车机 ${f.guestPort} 端口`}：{f.address}</span>
+                            <button type="button" className="link-btn" onClick={() => void copyText(f.usage)} title="复制访问命令/地址">
+                              <Copy size={11} />复制
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                      <button type="button" className={`power-btn${device.running ? ' running' : ''}`}
-                        title={device.running ? '停止设备' : '启动设备'} aria-label={device.running ? '停止设备' : '启动设备'}
-                        disabled={busyId === device.id}
-                        onClick={() => void handleToggle(device)}>
-                        {busyId === device.id ? <Loader2 size={18} className="spin" /> : device.running ? <Square size={16} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                      {!batchMode && <div className="device-control">
+                        <div className="row-buttons">
+                          <button type="button" className="icon-action" title={device.running ? '配置局域网端口转发' : '请先启动设备再配置端口转发'}
+                            disabled={!device.running || busyId === device.id}
+                            onClick={() => openForward(device)}><Network size={15} /></button>
+                          <button type="button" className="icon-action" title={device.running ? '请先停止设备再编辑' : '编辑设备'}
+                            disabled={device.running || busyId === device.id}
+                            onClick={() => openEdit(device)}><Pencil size={15} /></button>
+                          <button type="button" className="icon-action danger" title={device.running ? '请先停止设备再删除' : '删除设备'}
+                            disabled={device.running || busyId === device.id}
+                            onClick={() => void handleDelete(device)}><Trash2 size={15} /></button>
+                        </div>
+                        <button type="button" className={`power-btn${device.running ? ' running' : ''}`}
+                          title={device.running ? '停止设备' : '启动设备'} aria-label={device.running ? '停止设备' : '启动设备'}
+                          disabled={busyId === device.id}
+                          onClick={() => void handleToggle(device)}>
+                          {busyId === device.id ? <Loader2 size={18} className="spin" /> : device.running ? <Square size={16} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+                        </button>
+                      </div>}
+                    </article>
+                  ) : (
+                    <article className={`device-line${checked ? ' selected' : ''}`} key={device.id}>
+                      {batchMode && <input type="checkbox" className="batch-check" checked={checked}
+                        onChange={() => toggleSelect(device.id)} aria-label={`选择 ${device.name}`} />}
+                      <span className="line-index mono">#{no}</span>
+                      <span className="line-name" title={device.name}>{device.name}</span>
+                      <span className="line-meta mono">Android {androidVersion(device.api)} · {device.cpuCores} 核 · {device.ramGb} GB · {device.width}×{device.height}</span>
+                      <span className={`status-pill${device.running ? ' running' : ''}`}>
+                        <i />{device.running ? '运行中' : '未开机'}
+                      </span>
+                      {!batchMode && <div className="line-actions">
+                        <button type="button" className={`power-btn small${device.running ? ' running' : ''}`}
+                          title={device.running ? '停止设备' : '启动设备'} aria-label={device.running ? '停止设备' : '启动设备'}
+                          disabled={busyId === device.id}
+                          onClick={() => void handleToggle(device)}>
+                          {busyId === device.id ? <Loader2 size={15} className="spin" /> : device.running ? <Square size={13} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+                        </button>
+                        <div className="dropdown-wrap">
+                          <button type="button" className="line-more" title="更多操作" aria-label="更多操作"
+                            onClick={() => setRowMenuId(rowMenuId === device.id ? null : device.id)}><MoreHorizontal size={16} /></button>
+                          {rowMenuId === device.id && <div className="dropdown-menu row-menu">
+                            <button type="button" disabled={!device.running}
+                              onClick={() => { setRowMenuId(null); openForward(device); }}><Network size={14} />端口转发</button>
+                            <button type="button" disabled={device.running}
+                              onClick={() => { setRowMenuId(null); openEdit(device); }}><Pencil size={14} />编辑</button>
+                            <button type="button" className="danger" disabled={device.running}
+                              onClick={() => { setRowMenuId(null); void handleDelete(device); }}><Trash2 size={14} />删除</button>
+                          </div>}
+                        </div>
+                      </div>}
+                    </article>
+                  );
+                })}
                 {!filtered.length && (
                   <div className="empty">
                     <div className="empty-icon"><CarFront size={32} strokeWidth={1.5} /></div>
@@ -771,6 +962,25 @@ export default function App() {
                 {editingId ? '保存修改' : '创建设备'}
               </button>
             </footer>
+          </div>
+        </div>
+      )}
+
+      {aboutOpen && (
+        <div className="modal-backdrop" onClick={() => setAboutOpen(false)}>
+          <div className="modal about-modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-head"><h2>关于 COSI</h2>
+              <button type="button" className="icon-btn" onClick={() => setAboutOpen(false)} aria-label="关闭"><X size={16} /></button>
+            </div>
+            <div className="about-body">
+              <div className="about-icon"><CarFront size={34} strokeWidth={1.9} /></div>
+              <h3>COSI</h3>
+              <p className="about-version">版本 {appVersion}</p>
+              <p className="about-desc">Android Automotive 模拟器管理工具，基于官方 Android Emulator 与 AAOS 系统镜像，支持多实例管理、局域网端口转发与窗口排列。</p>
+              <div className="about-links">
+                <a href="https://github.com/szmingoo/COSI" target="_blank" rel="noreferrer">GitHub 仓库</a>
+              </div>
+            </div>
           </div>
         </div>
       )}

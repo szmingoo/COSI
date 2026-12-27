@@ -194,6 +194,12 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle('host:lan-ips', () => forward.hostLanIps());
+  ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('windows:arrange', async () => {
+    const running = sdk.runningProcesses();
+    if (!running.length) throw new Error('请先启动至少一个设备');
+    return require('./windows.cjs').arrangeEmulatorWindows(running.map(r => r.pid));
+  });
   ipcMain.handle('settings:get', () => sdk.loadState().settings);
   ipcMain.handle('settings:save', (_e, patch) => {
     const state = sdk.loadState();
