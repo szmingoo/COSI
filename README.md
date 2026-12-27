@@ -1,0 +1,119 @@
+# COSI · Android Automotive OS 模拟器
+
+COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器管理程序，基于 **Android SDK command-line tools + Google 官方 AAOS 系统镜像** 构建，界面与交互参考 MuMu 模拟器。
+
+- 新建设备时直接选择 **官方 AAOS 系统镜像**（Android 16 ~ 11，Google Play / Google APIs 版）
+- 设备仅支持 **启动 / 停止** 两个操作，无快照、无扩展设置
+- 不捆绑 Android Studio，也不预装 SDK 与镜像，按需自动下载
+
+## 环境要求
+
+| 项目 | 要求 |
+| --- | --- |
+| 操作系统 | Windows 10 / 11 x64 |
+| 网络 | 首次启动与下载镜像需联网（访问 dl.google.com、aka.ms） |
+| 虚拟化 | 建议开启 Windows 虚拟机平台（WHPX）或 Intel HAXM，BIOS 中开启 VT-x/AMD-V |
+| 磁盘空间 | 工具链约 2 GB，每个系统镜像约 1~2 GB，AVD 数据另需空间 |
+| 内存 | 建议 8 GB 及以上 |
+
+## 安装与首次启动
+
+1. 运行 `COSI-Setup-1.0.0.exe`，按提示安装（默认安装到当前用户目录，可自定义）。
+2. 首次启动时会自动准备环境并显示进度：
+   - Microsoft OpenJDK 21（约 202 MB）
+   - Android SDK command-line tools 24.0（约 148 MB）
+   - `emulator` 与 `platform-tools`（含 ADB）
+   - 自动接受 SDK 许可证并写入 `licenses` 目录
+3. 环境就绪后即可新建设备。整个过程仅首次需要，约 1 GB 下载量。
+
+> 如本机已安装 Android Studio / JDK 21，可在「设置」页填写已有 SDK 与 JDK 路径，跳过下载直接复用。
+
+## 使用说明
+
+### 新建设备
+
+点击主界面「+ 新建设备」：
+
+1. 输入设备名称（如「中控屏 AAOS 15」）。
+2. 选择官方 AAOS 系统镜像：
+   - 列表实时从 Google 官方仓库同步；断网时使用内置清单
+   - 标注「已安装」的镜像可直接使用，标注「待下载」的会在创建时自动下载安装
+3. 配置分辨率（默认 `1408 × 792`，另有 `1080 × 600`、`1024 × 768`、`800 × 1280`、`1280 × 1606`）、DPI、CPU 核数与运行内存。
+4. 点击「创建设备」或「下载镜像并创建」。
+
+### 启动 / 停止
+
+- 点击设备右侧黑色圆形按钮：未开机为 ▶ 启动，运行中 ■ 停止。
+- 启动时以独立图形窗口打开 AAOS 系统，自动分配 `emulator-5554` 起的偶数 ADB 端口。
+- 运行中设备左侧缩略图由 `adb exec-out screencap -p` 实时抓取；未开机显示车机占位图。
+- 停止时先执行 `adb emu kill`，超时后终止模拟器进程。
+- 关闭 COSI 主窗口时会自动停止所有正在运行的设备。
+
+### 支持的官方镜像（x86_64）
+
+从 Google 官方 `sys-img/android-automotive/sys-img2-*.xml` 动态获取，当前包含：
+
+| Android 版本 | API | 变体 |
+| --- | --- | --- |
+| Android 16 | 36.1 | Google Play / Google APIs / 16 KB 页版本 |
+| Android 15 | 35-ext15 | Google Play / Google APIs |
+| Android 14 | 34-ext9 | Google Play / Google APIs |
+| Android 13 | 33 | Google APIs |
+| Android 12 | 32 | Google Play |
+| Android 11 | 30 | Google Play |
+
+## 设置页
+
+- **Android SDK 路径**：留空使用 `%LOCALAPPDATA%\COSI\sdk`；填写后复用已有 SDK。
+- **JDK 路径**：留空自动下载 JDK 21；填写后复用本机 JDK 21+。
+- **保存设置 / 重新准备环境**：修改路径后触发环境检测与补装。
+- **已创建设备**：查看已创建的 AVD，仅允许删除未运行中的设备（会同时删除对应 AVD 目录）。
+
+## 数据目录
+
+所有数据默认保存在 `%LOCALAPPDATA%\COSI\`：
+
+```text
+%LOCALAPPDATA%\COSI\
+├── state.json          # 设备列表与设置
+├── sdk\                # cmdline-tools、emulator、platform-tools、system-images
+├── avd\                # 各设备 AVD 目录（<id>.avd\config.ini）
+├── runtime\            # 自动下载的 JDK
+└── cache\              # 安装包缓存
+```
+
+卸载 COSI 不会自动删除该目录；如需彻底清理，可手动删除。
+
+## 常见问题
+
+**Q：启动时报错缺少虚拟化支持 / 模拟器无法启动？**
+在 Windows 功能中启用「Hyper-V」「Windows 虚拟机监控程序平台」「虚拟机平台」，并确认 BIOS 已开启 CPU 虚拟化；重启后重试。
+
+**Q：镜像下载慢或失败？**
+COSI 使用 Google 官方源下载；请保证网络可访问 `dl.google.com` 与 `aka.ms`。因网络中断失败时，可在「新建设备」中重新点击创建，已下载的安装包会复用缓存。
+
+**Q：能否用 ADB 连接 COSI 里的车机？**
+可以。设备运行后通过 `adb connect 127.0.0.1:<adb端口+1>` 或直接对 `emulator-<端口>` 执行 ADB 命令，例如 `adb -s emulator-5554 shell getprop ro.build.version.release`。注意 AAOS 模拟器是纯软件镜像，没有真实车机的 USB VID。
+
+**Q：为什么设备列表只有启动/停止？**
+按设计定位，COSI 只负责官方 AAOS 镜像的选择与模拟器生命周期管理，不提供快照、多开配置、应用安装等附加功能。
+
+## 开发构建
+
+```bash
+pnpm install
+pnpm run build
+pnpm exec electron-builder --win --x64
+```
+
+开发调试：
+
+```bash
+VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
+```
+
+构建产物输出到 `release/COSI-Setup-<version>.exe`。
+
+## 许可证
+
+MIT

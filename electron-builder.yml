@@ -1,0 +1,23 @@
+appId: com.cockpitlab.cosi
+productName: COSI
+copyright: Copyright © 2026 Cockpit Lab
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: COSI
+  artifactName: COSI-Setup-${version}.${ext}

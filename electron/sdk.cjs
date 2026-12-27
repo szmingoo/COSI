@@ -1,0 +1,562 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const { spawn } = require('child_process');
+
+const CMDLINE_TOOLS_URL = 'https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip';
+const JDK_URL = 'https://aka.ms/download-jdk/microsoft-jdk-21-windows-x64.zip';
+const SYS_IMG_REPOS = [
+  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-3.xml',
+  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-2.xml',
+  'https://dl.google.com/android/repository/sys-img/android-automotive/sys-img2-1.xml',
+];
+
+// 内置官方 AAOS 镜像清单（网络不可用时回退）
+const BUILTIN_IMAGES = [
+  ['system-images;android-36.1;android-automotive-playstore;x86_64', 'Android 16 (API 36.1) · Google Play · x86_64', '36.1', 'android-automotive-playstore', 'x86_64'],
+  ['system-images;android-36.1;android-automotive;x86_64', 'Android 16 (API 36.1) · Google APIs · x86_64', '36.1', 'android-automotive', 'x86_64'],
+  ['system-images;android-36.1;android-automotive-playstore-ps16k;x86_64', 'Android 16 (API 36.1) · 16KB 页 · Google Play · x86_64', '36.1', 'android-automotive-playstore-ps16k', 'x86_64'],
+  ['system-images;android-36.1;android-automotive-ps16k;x86_64', 'Android 16 (API 36.1) · 16KB 页 · Google APIs · x86_64', '36.1', 'android-automotive-ps16k', 'x86_64'],
+  ['system-images;android-35-ext15;android-automotive-playstore;x86_64', 'Android 15 (API 35) · Google Play · x86_64', '35-ext15', 'android-automotive-playstore', 'x86_64'],
+  ['system-images;android-35-ext15;android-automotive;x86_64', 'Android 15 (API 35) · Google APIs · x86_64', '35-ext15', 'android-automotive', 'x86_64'],
+  ['system-images;android-34-ext9;android-automotive-playstore;x86_64', 'Android 14 (API 34) · Google Play · x86_64', '34-ext9', 'android-automotive-playstore', 'x86_64'],
+  ['system-images;android-34-ext9;android-automotive;x86_64', 'Android 14 (API 34) · Google APIs · x86_64', '34-ext9', 'android-automotive', 'x86_64'],
+  ['system-images;android-33;android-automotive;x86_64', 'Android 13 (API 33) · Google APIs · x86_64', '33', 'android-automotive', 'x86_64'],
+  ['system-images;android-32;android-automotive-playstore;x86_64', 'Android 12 (API 32) · Google Play · x86_64', '32', 'android-automotive-playstore', 'x86_64'],
+].map(([id, label, api, tag, abi]) => ({ id, label, api, tag, abi }));
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function quote(value) {
+  return '"' + String(value).replace(/"/g, '""') + '"';
+}
+
+function dataDir() {
+  return ensureDir(path.join(process.env.LOCALAPPDATA || os.homedir(), 'COSI'));
+}
+
+function stateFile() {
+  return path.join(dataDir(), 'state.json');
+}
+
+function defaultSettings() {
+  return { sdkRoot: '', javaHome: '', repoBase: 'https://dl.google.com/android/repository' };
+}
+
+function loadState() {
+  const file = stateFile();
+  let saved = {};
+  if (fs.existsSync(file)) {
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { saved = {}; }
+  }
+  return {
+    devices: Array.isArray(saved.devices) ? saved.devices : [],
+    settings: { ...defaultSettings(), ...(saved.settings || {}) },
+  };
+}
+
+function saveState(state) {
+  fs.writeFileSync(stateFile(), JSON.stringify(state, null, 2), 'utf8');
+}
+
+function sdkRoot(settings) {
+  return settings && settings.sdkRoot ? settings.sdkRoot : path.join(dataDir(), 'sdk');
+}
+
+function avdHome() {
+  return ensureDir(path.join(dataDir(), 'avd'));
+}
+
+function findJavaHome(settings) {
+  if (settings.javaHome && fs.existsSync(path.join(settings.javaHome, 'bin', 'java.exe'))) return settings.javaHome;
+  const local = path.join(dataDir(), 'runtime');
+  if (fs.existsSync(local)) {
+    for (const name of fs.readdirSync(local)) {
+      const candidate = path.join(local, name);
+      if (fs.existsSync(path.join(candidate, 'bin', 'java.exe'))) return candidate;
+    }
+  }
+  if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'java.exe'))) return process.env.JAVA_HOME;
+  return '';
+}
+
+function buildEnv(settings) {
+  const root = sdkRoot(settings);
+  const java = findJavaHome(settings);
+  const env = { ...process.env };
+  env.ANDROID_HOME = root;
+  env.ANDROID_SDK_ROOT = root;
+  env.ANDROID_AVD_HOME = avdHome();
+  env.JAVA_HOME = java || env.JAVA_HOME || '';
+  const paths = [
+    java && path.join(java, 'bin'),
+    path.join(root, 'cmdline-tools', 'latest', 'bin'),
+    path.join(root, 'emulator'),
+    path.join(root, 'platform-tools'),
+  ].filter(Boolean);
+  env.PATH = [...paths, env.PATH || ''].join(path.delimiter);
+  return env;
+}
+
+function run(exe, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const env = options.env || process.env;
+    const spawnOpts = { windowsHide: true, env, cwd: options.cwd };
+    let child;
+    if (/\.(bat|cmd)$/i.test(exe)) {
+      const line = [quote(exe), ...args.map(quote)].join(' ');
+      child = spawn('cmd.exe', ['/d', '/s', '/c', line], spawnOpts);
+    } else {
+      child = spawn(exe, args, spawnOpts);
+    }
+    let stdout = options.binary ? [] : '';
+    let stderr = '';
+    const feed = (chunk, kind) => {
+      if (kind === 'out' && options.binary) {
+        stdout.push(chunk);
+        if (options.onData) options.onData(chunk.toString('utf8'), kind);
+        return;
+      }
+      const text = chunk.toString('utf8');
+      if (kind === 'out') stdout += text; else stderr += text;
+      if (options.onData) options.onData(text, kind);
+    };
+    if (child.stdout) child.stdout.on('data', c => feed(c, 'out'));
+    if (child.stderr) child.stderr.on('data', c => feed(c, 'err'));
+    child.on('error', reject);
+    child.on('close', code => {
+      if (code === 0 || options.allowFailure) resolve({ code, stdout: options.binary ? Buffer.concat(stdout) : stdout, stderr });
+      else reject(new Error((stderr || stdout || `${path.basename(exe)} 退出码 ${code}`).trim().slice(-1500)));
+    });
+  });
+}
+
+function download(url, dest, onProgress) {
+  return new Promise((resolve, reject) => {
+    ensureDir(path.dirname(dest));
+    const tmp = dest + '.part';
+    const request = url.startsWith('https:') ? https : http;
+    const req = request.get(url, { headers: { 'User-Agent': 'COSI/1.0' }, timeout: 30000 }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return download(new URL(res.headers.location, url).toString(), dest, onProgress).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`下载失败 HTTP ${res.statusCode}: ${url}`));
+      }
+      const total = Number(res.headers['content-length'] || 0);
+      let done = 0;
+      const file = fs.createWriteStream(tmp);
+      res.on('data', chunk => {
+        done += chunk.length;
+        if (onProgress) onProgress(total ? Math.min(100, Math.round(done / total * 100)) : 0, done, total);
+      });
+      res.pipe(file);
+      file.on('finish', () => file.close(() => {
+        try { fs.renameSync(tmp, dest); resolve(dest); }
+        catch (err) { reject(err); }
+      }));
+      file.on('error', err => { file.destroy(); reject(err); });
+    });
+    req.on('timeout', () => req.destroy(new Error(`下载超时: ${url}`)));
+    req.on('error', reject);
+  });
+}
+
+async function extractZip(zip, dest) {
+  ensureDir(dest);
+  await run('tar', ['-xf', zip, '-C', dest]);
+}
+
+function locateJdk(dir) {
+  if (fs.existsSync(path.join(dir, 'bin', 'java.exe'))) return dir;
+  for (const entry of fs.readdirSync(dir)) {
+    const candidate = path.join(dir, entry);
+    try {
+      if (fs.statSync(candidate).isDirectory() && fs.existsSync(path.join(candidate, 'bin', 'java.exe'))) return candidate;
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+
+function writeLicenses(root) {
+  const licenses = ensureDir(path.join(root, 'licenses'));
+  fs.writeFileSync(path.join(licenses, 'android-sdk-license'),
+    '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n', 'utf8');
+  fs.writeFileSync(path.join(licenses, 'android-sdk-preview-license'),
+    '\n84831b9409646a918e30573bab4c9c91346d8abd\n', 'utf8');
+  fs.writeFileSync(path.join(licenses, 'android-googletv-license'),
+    '\n601085b94cd77f0b54ff86406957099ebe79c4d6\n', 'utf8');
+}
+
+function parsedPercent(text) {
+  const matches = [...text.matchAll(/(\d{1,3})%/g)];
+  return matches.length ? Number(matches[matches.length - 1][1]) : null;
+}
+
+function sdkmanagerPath(settings) {
+  return path.join(sdkRoot(settings), 'cmdline-tools', 'latest', 'bin', 'sdkmanager.bat');
+}
+
+function avdmanagerPath(settings) {
+  return path.join(sdkRoot(settings), 'cmdline-tools', 'latest', 'bin', 'avdmanager.bat');
+}
+
+function emulatorPath(settings) {
+  return path.join(sdkRoot(settings), 'emulator', 'emulator.exe');
+}
+
+function adbPath(settings) {
+  return path.join(sdkRoot(settings), 'platform-tools', 'adb.exe');
+}
+
+async function environmentStatus(settings) {
+  const root = sdkRoot(settings);
+  const java = findJavaHome(settings);
+  const sdkman = fs.existsSync(sdkmanagerPath(settings));
+  const emulator = fs.existsSync(emulatorPath(settings));
+  const adb = fs.existsSync(adbPath(settings));
+  return {
+    ready: Boolean(java && sdkman && emulator && adb),
+    java: java || '',
+    sdkRoot: root,
+    cmdlineTools: sdkman,
+    emulator,
+    adb,
+  };
+}
+
+// 首次准备环境：JDK 17 + cmdline-tools + emulator + platform-tools
+async function prepareEnvironment(settings, report = () => {}) {
+  const root = ensureDir(sdkRoot(settings));
+  const env = buildEnv(settings);
+  let java = findJavaHome(settings);
+
+  if (!java) {
+    report({ stage: 'jdk', message: '正在下载 Microsoft OpenJDK 21…', percent: 0 });
+    const zip = path.join(dataDir(), 'cache', 'microsoft-jdk-21-windows-x64.zip');
+    if (!fs.existsSync(zip) || fs.statSync(zip).size < 10000000) {
+      await download(JDK_URL, zip, percent => report({ stage: 'jdk', message: '正在下载 Microsoft OpenJDK 21…', percent }));
+    }
+    const target = ensureDir(path.join(dataDir(), 'runtime'));
+    report({ stage: 'jdk', message: '正在解压 JDK 21…', percent: 100 });
+    await extractZip(zip, target);
+    java = locateJdk(target);
+    if (!java) throw new Error('JDK 解压后未找到 java.exe');
+    env.JAVA_HOME = java;
+    env.PATH = [path.join(java, 'bin'), env.PATH].join(path.delimiter);
+  }
+
+  if (!fs.existsSync(sdkmanagerPath(settings))) {
+    report({ stage: 'tools', message: '正在下载 Android SDK command-line tools…', percent: 0 });
+    const zip = path.join(dataDir(), 'cache', 'commandlinetools-win-17093898_latest.zip');
+    if (!fs.existsSync(zip) || fs.statSync(zip).size < 100000000) {
+      await download(CMDLINE_TOOLS_URL, zip, percent => report({ stage: 'tools', message: '正在下载 Android SDK command-line tools…', percent }));
+    }
+    const tmp = path.join(dataDir(), 'cache', 'cmdline-tools-unpack');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    ensureDir(tmp);
+    report({ stage: 'tools', message: '正在解压 command-line tools…', percent: 100 });
+    await extractZip(zip, tmp);
+    const srcDir = path.join(tmp, 'cmdline-tools');
+    const dstDir = path.join(root, 'cmdline-tools', 'latest');
+    fs.rmSync(dstDir, { recursive: true, force: true });
+    ensureDir(path.dirname(dstDir));
+    fs.cpSync(srcDir, dstDir, { recursive: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  writeLicenses(root);
+
+  const missing = [];
+  if (!fs.existsSync(emulatorPath(settings))) missing.push('emulator');
+  if (!fs.existsSync(adbPath(settings))) missing.push('platform-tools');
+  if (missing.length) {
+    report({ stage: 'components', message: `正在安装 ${missing.join('、')}…`, percent: 0 });
+    await run(sdkmanagerPath(settings), missing, {
+      env,
+      onData(text) {
+        const percent = parsedPercent(text);
+        if (percent !== null) report({ stage: 'components', message: `正在安装 ${missing.join('、')}…`, percent });
+      },
+    });
+  }
+  report({ stage: 'done', message: '环境已就绪', percent: 100 });
+  return environmentStatus(settings);
+}
+
+function parseSysImgXml(xml) {
+  const items = [];
+  const pkgReg = /<remotePackage\b([^>]*)>([\s\S]*?)<\/remotePackage>/g;
+  let match;
+  while ((match = pkgReg.exec(xml))) {
+    const attrs = match[1];
+    const body = match[2];
+    const pathMatch = attrs.match(/path="([^"]+)"/);
+    if (!pathMatch) continue;
+    const id = pathMatch[1];
+    if (!id.startsWith('system-images;') || !id.includes('android-automotive')) continue;
+    const parts = id.split(';');
+    const api = (parts[1] || '').replace(/^android-/, '');
+    const tag = parts[2] || '';
+    const abi = parts[3] || '';
+    const play = tag.includes('playstore');
+    const nameMatch = body.match(/<display-name>([\s\S]*?)<\/display-name>/);
+    const label = nameMatch ? nameMatch[1].trim() : `Android Automotive ${api}`;
+    items.push({ id, label, api, tag, abi, play });
+  }
+  return items;
+}
+
+function apiSortKey(api) {
+  const m = String(api).replace(/^android-/, '').match(/^(\d+)(?:\.(\d+)|-ext(\d+))?/);
+  return m ? Number(m[1]) * 1000 + Number(m[2] || m[3] || 0) : 0;
+}
+
+async function listImages(settings) {
+  const root = sdkRoot(settings);
+  let all = BUILTIN_IMAGES.map(item => ({ ...item, play: item.tag.includes('playstore') }));
+  let online = false;
+  const collected = new Map();
+  for (const url of SYS_IMG_REPOS) {
+    try {
+      const xml = await fetchText(url);
+      online = true;
+      for (const item of parseSysImgXml(xml)) collected.set(item.id, item);
+    } catch { /* 回退内置清单 */ }
+  }
+  if (collected.size) {
+    all = [...collected.values()];
+    // 官网清单含 arm64 与历史版本，仅保留常用 x86_64（Windows 推荐）
+    all = all.filter(item => item.abi === 'x86_64');
+    all.sort((a, b) => apiSortKey(b.api) - apiSortKey(a.api) || Number(b.play) - Number(a.play));
+  }
+  return all.map(item => ({
+    ...item,
+    installed: fs.existsSync(path.join(root, 'system-images', item.api, item.tag, item.abi, 'package.xml')),
+    online,
+  }));
+}
+
+function fetchText(url) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith('https:') ? https : http;
+    const req = mod.get(url, { headers: { 'User-Agent': 'COSI/1.0' }, timeout: 15000 }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return fetchText(new URL(res.headers.location, url).toString()).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { body += c; });
+      res.on('end', () => resolve(body));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+async function installImage(settings, imageId, report = () => {}) {
+  await run(sdkmanagerPath(settings), [imageId], {
+    env: buildEnv(settings),
+    onData(text) {
+      const percent = parsedPercent(text);
+      if (percent !== null) report({ message: `正在下载安装系统镜像 ${imageId}…`, percent });
+    },
+  });
+}
+
+function isPortFree(port) {
+  return new Promise(resolve => {
+    const server = net.createServer();
+    server.once('error', () => resolve(false));
+    server.once('listening', () => server.close(() => resolve(true)));
+    server.listen(port, '127.0.0.1');
+  });
+}
+
+async function allocatePort(settings) {
+  const used = new Set(loadState().devices.filter(d => d.adbPort).map(d => d.adbPort));
+  for (let port = 5554; port <= 5680; port += 2) {
+    if (used.has(port)) continue;
+    if (await isPortFree(port)) return port;
+  }
+  throw new Error('没有可用的模拟器端口（5554–5680）');
+}
+
+function updateConfigIni(iniPath, values) {
+  const existing = fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : '';
+  const lines = existing.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'));
+  const map = new Map();
+  for (const line of lines) {
+    const idx = line.indexOf('=');
+    if (idx > 0) map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  }
+  for (const [key, value] of Object.entries(values)) map.set(key, String(value));
+  const text = [...map.entries()].map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
+  fs.writeFileSync(iniPath, text, 'utf8');
+}
+
+async function createDevice(settings, input) {
+  const name = String(input.name || '').trim();
+  if (!name) throw new Error('请输入设备名称');
+  const imageId = String(input.imageId || '').trim();
+  if (!imageId.includes('android-automotive')) throw new Error('请选择官方 AAOS 系统镜像');
+  const id = 'cosi_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const parts = imageId.split(';');
+  const api = parts[1] || '';
+  const tag = parts[2] || '';
+  const abi = parts[3] || 'x86_64';
+  const env = buildEnv(settings);
+  await run(avdmanagerPath(settings), ['create', 'avd', '-n', id, '-k', imageId, '--force'], { env });
+  const ini = path.join(avdHome(), `${id}.avd`, 'config.ini');
+  updateConfigIni(ini, {
+    'hw.lcd.width': input.width || 1408,
+    'hw.lcd.height': input.height || 792,
+    'hw.lcd.density': input.dpi || 160,
+    'hw.ramSize': Math.round((Number(input.ramGb) || 2) * 1024),
+    'hw.cpu.ncore': Number(input.cpuCores) || 2,
+    'hw.keyboard': 'yes',
+    'hw.gpu.enabled': 'yes',
+    'hw.gpu.mode': 'auto',
+    'hw.audioOutput': 'yes',
+    'hw.audioInput': 'yes',
+    'cosi.display_name': name,
+    'hw.device.name': 'Automotive (1408p landscape)',
+  });
+  const state = loadState();
+  const device = {
+    id, name, imageId, api, tag, abi,
+    width: Number(input.width) || 1408,
+    height: Number(input.height) || 792,
+    dpi: Number(input.dpi) || 160,
+    ramGb: Number(input.ramGb) || 2,
+    cpuCores: Number(input.cpuCores) || 2,
+    adbPort: await allocatePort(settings),
+    createdAt: new Date().toISOString(),
+  };
+  state.devices.push(device);
+  saveState(state);
+  return device;
+}
+
+const processes = new Map();
+
+function runningProcess(id) {
+  const child = processes.get(id);
+  if (child && child.exitCode === null && !child.killed) return child;
+  return null;
+}
+
+async function startDevice(settings, id) {
+  const state = loadState();
+  const device = state.devices.find(d => d.id === id);
+  if (!device) throw new Error('设备不存在');
+  if (runningProcess(id)) return { started: true, already: true };
+  if (!fs.existsSync(emulatorPath(settings))) throw new Error('模拟器组件尚未安装，请先完成环境准备');
+  const port = device.adbPort || await allocatePort(settings);
+  if (!device.adbPort) { device.adbPort = port; saveState(state); }
+  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-no-snapshot-load', '-no-boot-anim'], {
+    env: buildEnv(settings),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  const feed = c => { log = (log + c.toString('utf8')).slice(-4000); };
+  child.stdout.on('data', feed);
+  child.stderr.on('data', feed);
+  child.on('error', () => processes.delete(id));
+  child.on('close', () => processes.delete(id));
+  processes.set(id, child);
+  return { started: true, adbPort: port };
+}
+
+async function stopDevice(settings, id) {
+  const state = loadState();
+  const device = state.devices.find(d => d.id === id);
+  const adb = adbPath(settings);
+  if (device && device.adbPort && fs.existsSync(adb)) {
+    await run(adb, ['-s', `emulator-${device.adbPort}`, 'emu', 'kill'], { allowFailure: true });
+  }
+  const child = runningProcess(id);
+  if (child) {
+    const pid = child.pid;
+    await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        try { process.kill(pid); } catch { /* ignore */ }
+        resolve();
+      }, 2500);
+      child.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+    if (runningProcess(id)) {
+      await run('taskkill', ['/PID', String(pid), '/T', '/F'], { allowFailure: true });
+      processes.delete(id);
+    }
+  }
+  return { stopped: true };
+}
+
+async function screenshot(settings, device) {
+  const adb = adbPath(settings);
+  if (!device || !device.adbPort || !fs.existsSync(adb)) return '';
+  const result = await run(adb, ['-s', `emulator-${device.adbPort}`, 'exec-out', 'screencap', '-p'], {
+    allowFailure: true,
+    binary: true,
+  });
+  if (result.code === 0 && Buffer.isBuffer(result.stdout) && result.stdout.length > 100) {
+    return result.stdout.toString('base64');
+  }
+  return '';
+}
+
+async function deviceStatuses(settings) {
+  const state = loadState();
+  return Promise.all(state.devices.map(async d => {
+    const running = Boolean(runningProcess(d.id));
+    return {
+      ...d,
+      running,
+      screenshot: running ? await screenshot(settings, d) : '',
+    };
+  }));
+}
+
+async function deleteDevice(settings, id) {
+  await stopDevice(settings, id);
+  const state = loadState();
+  state.devices = state.devices.filter(d => d.id !== id);
+  saveState(state);
+  fs.rmSync(path.join(avdHome(), `${id}.avd`), { recursive: true, force: true });
+  return { deleted: true };
+}
+
+module.exports = {
+  CMDLINE_TOOLS_URL,
+  JDK_URL,
+  dataDir,
+  loadState,
+  saveState,
+  defaultSettings,
+  sdkRoot,
+  buildEnv,
+  environmentStatus,
+  prepareEnvironment,
+  listImages,
+  installImage,
+  createDevice,
+  startDevice,
+  stopDevice,
+  deviceStatuses,
+  deleteDevice,
+  runningProcess,
+};
