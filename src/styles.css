@@ -236,7 +236,6 @@ button { cursor: pointer; }
 .settings-intro { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .settings-intro p { margin: 0; line-height: 1.6; }
 .settings-intro .btn { flex: none; }
-.auto-save { display: inline-block; margin-left: 8px; font-size: 11px; color: var(--green); }
 .image-section { margin: 18px 0 24px; padding-top: 18px; border-top: 1px solid var(--line); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .section-head h3 { margin: 0; font-size: 15px; }

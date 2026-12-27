@@ -77,7 +77,6 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>({
     sdkRoot: '', javaHome: '', cmdlineToolsPath: '', emulatorPath: '', platformToolsPath: '', imagesPath: '', repoBase: '',
   });
-  const [settingsSaved, setSettingsSaved] = useState(false);
   const [forwards, setForwards] = useState<ForwardInfo[]>([]);
   const [forwardDeviceId, setForwardDeviceId] = useState<string | null>(null);
   const [forwardGuestPort, setForwardGuestPort] = useState('8080');
@@ -87,7 +86,6 @@ export default function App() {
   const [lanIps, setLanIps] = useState<string[]>([]);
   const [toast, setToast] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savedHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notify = useCallback((text: string) => {
     setToast(text);
@@ -137,7 +135,6 @@ export default function App() {
     return () => {
       off1(); off2(); off3(); off4(); off5(); off6();
       if (saveTimer.current) clearTimeout(saveTimer.current);
-      if (savedHintTimer.current) clearTimeout(savedHintTimer.current);
     };
   }, [refreshEnv, refreshDevices, refreshImages]);
 
@@ -145,11 +142,7 @@ export default function App() {
     setSettings(prev => ({ ...prev, ...patch }));
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      api.saveSettings(patch).then(() => {
-        setSettingsSaved(true);
-        if (savedHintTimer.current) clearTimeout(savedHintTimer.current);
-        savedHintTimer.current = setTimeout(() => setSettingsSaved(false), 1800);
-      }).catch(err => notify(`保存设置失败：${String(err)}`));
+      api.saveSettings(patch).catch(err => notify(`保存设置失败：${String(err)}`));
     }, 250);
   }, [notify]);
 
@@ -438,10 +431,9 @@ export default function App() {
             </>
           ) : (
             <div className="settings-page">
+              <h2>环境配置</h2>
               <div className="settings-intro">
-                <p className="muted">在此配置各组件安装路径，再点击「一键安装依赖」（已安装组件会自动跳过）。留空使用默认目录。
-                  <span className="auto-save">{settingsSaved ? '已自动保存' : '输入即自动保存'}</span>
-                </p>
+                <p className="muted">在此配置各组件安装路径，再点击「一键安装依赖」（已安装组件会自动跳过）。留空使用默认目录。</p>
                 <button type="button" className="btn" disabled={Boolean(envProgress)} onClick={() => void handleInstallDeps()}>
                   {envProgress ? <Loader2 size={14} className="spin" /> : <Download size={14} />}一键安装依赖
                 </button>
