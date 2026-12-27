@@ -8,8 +8,10 @@ const windows = require('./windows.cjs');
 
 let win = null;
 let pollTimer = null;
-let screenshotBusy = false;
+let statusBusy = false;
 const titleSyncAt = new Map();
+const autoForwardSuppressed = new Set();
+const autoForwardAt = new Map();
 let preparing = false;
 let installingImage = false;
 let lastEnvProgress = { stage: '', percent: -1, at: 0 };
@@ -30,24 +32,53 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+function withLanAddresses(devices) {
+  const adbByDevice = new Map(forward.listForwards().filter(f => f.kind === 'adb').map(f => [f.deviceId, f]));
+  return (devices || []).map(d => {
+    const f = adbByDevice.get(d.id);
+    return { ...d, lanAddress: f ? f.address : '', lanPort: f ? f.lanPort : 0 };
+  });
+}
+
+// 为运行中的设备自动分配 Windows 未占用的局域网端口（用户手动关闭的不自动重复开启）
+async function ensureAutoForwards(devices) {
+  const now = Date.now();
+  const runningIds = new Set((devices || []).filter(d => d.running).map(d => d.id));
+  const adbDeviceIds = new Set(forward.listForwards().filter(f => f.kind === 'adb').map(f => f.deviceId));
+  let changed = false;
+  for (const id of runningIds) {
+    if (adbDeviceIds.has(id) || autoForwardSuppressed.has(id)) continue;
+    if (now - (autoForwardAt.get(id) || 0) < 15000) continue;
+    autoForwardAt.set(id, now);
+    try {
+      await forward.autoStartAdbForward(sdk, id);
+      changed = true;
+    } catch (err) {
+      sdk.logLine(`autoForward failed: ${id} ${err.message}`);
+    }
+  }
+  if (changed) pushForwards();
+}
+
 async function pushStatus() {
-  if (screenshotBusy) return;
-  screenshotBusy = true;
+  if (statusBusy) return;
+  statusBusy = true;
   try {
     const settings = currentSettings();
     const devices = await sdk.deviceStatuses(settings);
-    send('devices:updated', devices);
-    void syncEmulatorTitles(devices);
     const runningIds = new Set(devices.filter(d => d.running).map(d => d.id));
     const stale = forward.listForwards().filter(f => !runningIds.has(f.deviceId));
     if (stale.length) {
       for (const f of stale) await forward.stopForward(sdk, f.id);
       pushForwards();
     }
+    await ensureAutoForwards(devices);
+    send('devices:updated', withLanAddresses(devices));
+    void syncEmulatorTitles(devices);
   } catch (err) {
     send('devices:updated', { error: err.message });
   } finally {
-    screenshotBusy = false;
+    statusBusy = false;
   }
 }
 
@@ -165,7 +196,7 @@ function registerIpc() {
     if (installingImage) throw new Error('镜像下载中，请稍后再操作');
     return sdk.uninstallImage(currentSettings(), imageId);
   });
-  ipcMain.handle('devices:list', async () => sdk.deviceStatuses(currentSettings()));
+  ipcMain.handle('devices:list', async () => withLanAddresses(await sdk.deviceStatuses(currentSettings())));
   ipcMain.handle('devices:create', async (_e, input) => {
     await requireDependencies();
     const device = await sdk.createDevice(currentSettings(), input);
@@ -181,15 +212,19 @@ function registerIpc() {
   ipcMain.handle('devices:start', async (_e, id) => {
     await requireDependencies();
     const result = await sdk.startDevice(currentSettings(), id);
-    await pushStatus();
+    autoForwardSuppressed.delete(id);
+    autoForwardAt.delete(id);
     if (result.started) {
-      await forward.restoreDeviceForwards(sdk, id).catch(() => {});
+      await forward.autoStartAdbForward(sdk, id).catch(() => {});
       pushForwards();
     }
+    await pushStatus();
     return result;
   });
   ipcMain.handle('devices:stop', async (_e, id) => {
     titleSyncAt.delete(id);
+    autoForwardSuppressed.delete(id);
+    autoForwardAt.delete(id);
     await forward.stopDeviceForwards(sdk, id).catch(() => {});
     pushForwards();
     const result = await sdk.stopDevice(currentSettings(), id);
@@ -206,12 +241,17 @@ function registerIpc() {
     await requireDependencies();
     if (!sdk.runningProcess(deviceId)) throw new Error('请先启动设备再配置端口转发');
     const info = await forward.startForward(sdk, deviceId, options || {});
+    if (info.kind === 'adb') autoForwardSuppressed.delete(deviceId);
     pushForwards();
+    await pushStatus();
     return info;
   });
   ipcMain.handle('forwards:stop', async (_e, id) => {
+    const entry = forward.listForwards().find(f => f.id === id);
     const result = await forward.stopForward(sdk, id);
+    if (entry && entry.kind === 'adb') autoForwardSuppressed.add(entry.deviceId);
     pushForwards();
+    await pushStatus();
     return result;
   });
   ipcMain.handle('host:lan-ips', () => forward.hostLanIps());

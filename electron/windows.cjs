@@ -95,7 +95,6 @@ function syncEmulatorTitle(name, port, pids = []) {
   const script = `
 $name = '${escaped}'
 $port = ${p}
-$suffix = ':' + $port
 $target = 'Android Emulator - ' + $name + ':' + $port
 $allowed = New-Object 'System.Collections.Generic.HashSet[int]'
 foreach ($id in ${pidSet}) { [void]$allowed.Add([int]$id) }
@@ -113,7 +112,7 @@ public class CosiTitleSync {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowText(IntPtr h, string s);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-  public static int Apply(HashSet<int> pids, string portSuffix, string target) {
+  public static int Apply(HashSet<int> pids, string target) {
     int n = 0;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
@@ -123,7 +122,8 @@ public class CosiTitleSync {
       var byPid = pids.Count > 0 && pids.Contains((int)pid);
       RECT r; GetWindowRect(h, out r);
       var big = (r.Right - r.Left) > 200 && (r.Bottom - r.Top) > 150;
-      if (t.Length > 0 && big && (byPid || (t.StartsWith("Android Emulator - ") && t.EndsWith(portSuffix))) && t != target) {
+      // 仅按目标 AVD 的 PID 精确匹配，避免误改其他 COSI 实例或 MuMu 的窗口标题
+      if (t.Length > 0 && big && byPid && t != target) {
         if (SetWindowText(h, target)) n++;
       }
       return true;
@@ -132,7 +132,7 @@ public class CosiTitleSync {
   }
 }
 "@
-Write-Output ([CosiTitleSync]::Apply($allowed, $suffix, $target))
+Write-Output ([CosiTitleSync]::Apply($allowed, $target))
 `;
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

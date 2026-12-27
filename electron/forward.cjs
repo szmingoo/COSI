@@ -151,34 +151,16 @@ async function startForward(sdk, deviceId, options = {}) {
     settings: state.settings,
   };
   forwards.set(key, entry);
-  // 记住用户配置的局域网端口，设备重启后自动恢复；不持久化运行态
-  const cfgState = sdk.loadState();
-  const cfgs = cfgState.forwardConfigs || {};
-  const list = cfgs[deviceId] || [];
-  const idx = list.findIndex(x => x.guestPort === guestPort);
-  if (idx >= 0) list[idx] = { guestPort, lanPort };
-  else list.push({ guestPort, lanPort });
-  cfgs[deviceId] = list;
-  cfgState.forwardConfigs = cfgs;
-  sdk.saveState(cfgState);
   return forwardInfo(entry);
 }
 
-async function stopForward(sdk, id, keepConfig = false) {
+async function stopForward(sdk, id) {
   for (const [key, entry] of forwards.entries()) {
     if (entry.id !== id) continue;
     forwards.delete(key);
-    if (!keepConfig) {
-      const cfgState = sdk.loadState();
-      const cfgs = cfgState.forwardConfigs || {};
-      const list = cfgs[entry.deviceId] || [];
-      cfgs[entry.deviceId] = list.filter(x => !(x.guestPort === entry.guestPort && x.lanPort === entry.lanPort));
-      if (!cfgs[entry.deviceId].length) delete cfgs[entry.deviceId];
-      cfgState.forwardConfigs = cfgs;
-      sdk.saveState(cfgState);
-    }
     // 主动断开所有中继连接（ADB 局域网连接是长连接），否则 server.close 会一直等待导致「停止设备」卡死
     for (const socket of entry.sockets) socket.destroy();
+    try { entry.server.closeAllConnections?.(); } catch { /* ignore */ }
     await new Promise(resolve => {
       let settled = false;
       const finish = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
@@ -188,37 +170,43 @@ async function stopForward(sdk, id, keepConfig = false) {
     if (entry.adbForwardAdded) {
       await sdk.run(sdk.adbPath(entry.settings), ['forward', '--remove', `tcp:${entry.localPort}`], { allowFailure: true }).catch(() => {});
     }
-    return { stopped: true };
+    // 确认局域网端口已释放（只关闭本 COSI 的中继，不动其他 COSI 实例或 MuMu 的进程）
+    let released = false;
+    for (let i = 0; i < 5; i++) {
+      if (await isPortFree(entry.lanPort)) { released = true; break; }
+      await new Promise(r => setTimeout(r, 120));
+    }
+    if (sdk.logLine) sdk.logLine(`stopForward: ${entry.deviceId} lan ${entry.lanPort} ${released ? 'released' : 'STILL OCCUPIED'}`);
+    return { stopped: true, released };
   }
   return { stopped: false };
 }
 
 async function stopDeviceForwards(sdk, deviceId) {
   const ids = [...forwards.values()].filter(f => f.deviceId === deviceId).map(f => f.id);
-  for (const id of ids) await stopForward(sdk, id, true);
+  for (const id of ids) await stopForward(sdk, id);
 }
 
 async function stopAllForwards(sdk) {
   const ids = [...forwards.values()].map(f => f.id);
-  for (const id of ids) await stopForward(sdk, id, true);
+  for (const id of ids) await stopForward(sdk, id);
 }
 
-// 设备启动后按保存的配置自动恢复局域网端口转发
-async function restoreDeviceForwards(sdk, deviceId) {
-  if (sdk.scanEmulatorProcesses) await sdk.scanEmulatorProcesses(true);
-  const cfgs = sdk.loadState().forwardConfigs || {};
-  const list = cfgs[deviceId] || [];
-  const restored = [];
-  for (const item of list) {
+// 设备启动时自动分配一个 Windows 当前未占用的局域网端口，开启 ADB 局域网访问；不写入配置持久化
+async function autoStartAdbForward(sdk, deviceId) {
+  const key = `${deviceId}:5555`;
+  if (forwards.has(key)) return forwardInfo(forwards.get(key));
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      restored.push(await startForward(sdk, deviceId, { guestPort: item.guestPort, lanPort: item.lanPort }));
+      const info = await startForward(sdk, deviceId, { guestPort: 5555 });
+      if (sdk.logLine) sdk.logLine(`autoForward: ${deviceId} ${info.address}`);
+      return info;
     } catch (err) {
-      if (sdk.logLine) sdk.logLine(`restoreForward failed: ${deviceId} guest ${item.guestPort} lan ${item.lanPort}: ${err.message}`);
-      // 冷启动初期 ADB 可能尚未就绪，稍后重试一次
-      setTimeout(() => { void startForward(sdk, deviceId, item).catch(() => {}); }, 5000);
+      if (!/已被占用|监听局域网端口/.test(err.message)) throw err;
+      if (sdk.logLine) sdk.logLine(`autoForward retry ${attempt + 1}: ${deviceId} ${err.message}`);
     }
   }
-  return restored;
+  throw new Error('自动分配局域网端口失败，请稍后重试');
 }
 
 module.exports = {
@@ -228,5 +216,5 @@ module.exports = {
   stopForward,
   stopDeviceForwards,
   stopAllForwards,
-  restoreDeviceForwards,
+  autoStartAdbForward,
 };

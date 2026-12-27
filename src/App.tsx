@@ -604,11 +604,16 @@ export default function App() {
                           <span className="tag tag-meta">{device.width} × {device.height} | {device.dpi} DPI</span>
                         </div>
                         <div className="device-sub mono">
-                          {device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}
-                          {device.adbTcpPort ? ` (TCP ${device.adbTcpPort})` : ''} · IP {device.guestIp || '10.0.2.15'}
-                          {device.hostIp ? ` → 宿主机 ${device.hostIp}` : ''}
+                          {device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'}
+                          {device.lanAddress ? (
+                            <> · IP {device.lanAddress} · ADB emulator-{device.adbPort}</>
+                          ) : (
+                            <> · ADB emulator-{device.adbPort}
+                              {device.adbTcpPort ? ` (TCP ${device.adbTcpPort})` : ''} · IP {device.guestIp || '10.0.2.15'}
+                              {device.hostIp ? ` → 宿主机 ${device.hostIp}` : ''}</>
+                          )}
                         </div>
-                        {forwards.filter(f => f.deviceId === device.id).map(f => (
+                        {forwards.filter(f => f.deviceId === device.id && f.kind !== 'adb').map(f => (
                           <div className="device-forward-line mono" key={f.id}>
                             <Network size={12} />
                             <span>{f.kind === 'adb' ? 'ADB 局域网' : `车机 ${f.guestPort} 端口`}：{f.address}</span>
@@ -822,7 +827,7 @@ export default function App() {
                 </div>
                 <div className="forward-section">
                   <div className="forward-section-title">一键开启 ADB 局域网访问</div>
-                  <p className="muted">开启后，局域网内其他电脑可直接 <span className="mono">adb connect</span> 到这台车机，无需管理员权限。</p>
+                  <p className="muted">设备启动时会自动分配一个 Windows 未占用的端口并开启转发（不保存配置）；局域网内其他电脑可直接 <span className="mono">adb connect</span> 到这台车机。</p>
                   {adbForward ? (
                     <div className="forward-active">
                       <div className="forward-active-line mono">

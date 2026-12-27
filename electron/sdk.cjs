@@ -684,12 +684,13 @@ async function allocatePort(settings, excludeId = '') {
       used.add(d.adbPort + 1);
     }
   }
-  for (let port = 5554; port <= 5680; port += 2) {
+  // ADB Server 只自动发现 5555–5585 的奇数端口（前 16 个模拟器槽位），控制台端口上限为 5584
+  for (let port = 5554; port <= 5584; port += 2) {
     if (used.has(port) || used.has(port + 1)) continue;
     // 同时检查控制台端口 port 与 ADB TCP 端口 port+1，避开 MuMuPlayer 等占用 5555 的软件
     if ((await isPortFree(port)) && (await isPortFree(port + 1))) return port;
   }
-  throw new Error('没有可用的模拟器端口（5554–5680）');
+  throw new Error('没有可用的模拟器端口（5554–5584，ADB 自动发现范围）');
 }
 
 function updateConfigIni(iniPath, values) {
@@ -857,7 +858,7 @@ async function scanEmulatorProcesses(force = false) {
   if (!force && now - procScan.at < 2500) return procScan.list;
   const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$procs = @(Get-CimInstance Win32_Process -Filter "Name='emulator.exe' OR Name='qemu-system-x86_64.exe'" | Select-Object ProcessId,ParentProcessId,Name,CommandLine); ` +
-    `$conns = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 5554 -and $_.LocalPort -le 5681 } | Select-Object LocalPort,OwningProcess); ` +
+    `$conns = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { ($_.LocalPort -ge 5554 -and $_.LocalPort -le 5585) -or ($_.LocalPort -ge 15555 -and $_.LocalPort -le 19999) } | Select-Object LocalPort,OwningProcess); ` +
     `[pscustomobject]@{ procs = $procs; conns = $conns } | ConvertTo-Json -Compress -Depth 5`;
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   try {
@@ -887,20 +888,18 @@ async function scanEmulatorProcesses(force = false) {
   return procScan.list;
 }
 
-function isCosiEmulatorPid(pid) {
-  return procScan.list.some(p => p.pid === Number(pid));
-}
-
-// 只清理占用目标端口且属于 COSI 模拟器的进程，避免误杀 MuMu 等第三方软件
-async function killCosiPortProcesses(ports, label) {
+// 只清理占用目标端口且属于指定 AVD 的 COSI 残留进程；其他 COSI 设备/实例与 MuMu 一律不碰
+async function killCosiPortProcesses(ports, label, avdId = '') {
+  if (!avdId) return new Set();
   const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
   const killed = new Set();
   for (const port of ports) {
     for (const pid of procScan.portOwners.get(port) || []) {
-      if (!isCosiEmulatorPid(pid)) continue;
+      const owner = procScan.list.find(p => p.pid === Number(pid));
+      if (!owner || owner.avd !== avdId) continue;
       await run(taskkill, ['/PID', String(pid), '/T', '/F'], { allowFailure: true, timeout: 5000 });
       killed.add(pid);
-      logLine(`${label}: killed port ${port} owner pid ${pid}`);
+      logLine(`${label}: killed port ${port} owner pid ${pid} (avd ${avdId})`);
     }
   }
   return killed;
@@ -950,7 +949,7 @@ async function startDevice(settings, id) {
   }
   // 启动前检查目标端口：若被 COSI 残留模拟器占用则先杀掉，避免端口漂移或同 AVD 双开
   if (device.adbPort) {
-    const cleaned = await killCosiPortProcesses([device.adbPort, device.adbPort + 1], 'startDevice precheck');
+    const cleaned = await killCosiPortProcesses([device.adbPort, device.adbPort + 1], 'startDevice precheck', id);
     if (cleaned.size) await scanEmulatorProcesses(true);
   }
   if (!fs.existsSync(emulatorPath(settings))) throw new Error('模拟器组件尚未安装，请先完成环境准备');
@@ -1006,7 +1005,7 @@ async function stopDevice(settings, id) {
   const ports = new Set();
   if (device && device.adbPort) { ports.add(device.adbPort); ports.add(device.adbPort + 1); }
   if (actualPort) { ports.add(actualPort); ports.add(actualPort + 1); }
-  const portKilled = await killCosiPortProcesses([...ports], 'stopDevice port cleanup');
+  const portKilled = await killCosiPortProcesses([...ports], 'stopDevice port cleanup', id);
   for (const pid of portKilled) pids.add(pid);
   for (const pid of pids) {
     if (portKilled.has(pid)) continue;
@@ -1082,10 +1081,12 @@ async function reconcileDevices(settings) {
   const used = new Set(state.devices.filter(d => d.adbPort).map(d => d.adbPort));
   for (const device of state.devices) {
     if (device.adbPort) continue;
-    for (let port = 5554; port <= 5680; port += 2) {
-      if (used.has(port) || !(await isPortFree(port))) continue;
+    for (let port = 5554; port <= 5584; port += 2) {
+      if (used.has(port) || used.has(port + 1)) continue;
+      if (!(await isPortFree(port)) || !(await isPortFree(port + 1))) continue;
       device.adbPort = port;
       used.add(port);
+      used.add(port + 1);
       break;
     }
   }
@@ -1170,5 +1171,6 @@ module.exports = {
   runningProcess,
   runningProcesses,
   scanEmulatorProcesses,
+  killCosiPortProcesses,
   emulatorPortOwners: () => procScan.portOwners,
 };

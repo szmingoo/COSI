@@ -14,6 +14,8 @@ export interface Device {
   adbTcpPort?: number;
   guestIp?: string;
   hostIp?: string;
+  lanAddress?: string;
+  lanPort?: number;
   createdAt: string;
   running: boolean;
   screenshot?: string;
