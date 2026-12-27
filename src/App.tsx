@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, CarFront, Check, CheckCircle2, ChevronDown, Cpu, Download,
-  HardDrive, Loader2, Minus, Monitor, Pencil, Play, Plus, RefreshCw, Search, Settings,
+  AlertCircle, CarFront, Check, CheckCircle2, ChevronDown, Copy, Cpu, Download,
+  HardDrive, Loader2, Minus, Monitor, Network, Pencil, Play, Plus, RefreshCw, Search, Settings,
   Square, Trash2, X,
 } from 'lucide-react';
 import { api } from './api';
-import type { Device, EnvStatus, ImageOption, NewDeviceInput, Progress, Settings as AppSettings } from './types';
+import type { Device, EnvStatus, ForwardInfo, ImageOption, NewDeviceInput, Progress, Settings as AppSettings } from './types';
 
 const VERSION_MAP: Record<string, string> = {
   '36.1': '16', '35-ext15': '15', '34-ext9': '14', '33': '13',
@@ -78,6 +78,13 @@ export default function App() {
     sdkRoot: '', javaHome: '', cmdlineToolsPath: '', emulatorPath: '', platformToolsPath: '', imagesPath: '', repoBase: '',
   });
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [forwards, setForwards] = useState<ForwardInfo[]>([]);
+  const [forwardDeviceId, setForwardDeviceId] = useState<string | null>(null);
+  const [forwardGuestPort, setForwardGuestPort] = useState('8080');
+  const [forwardLanPort, setForwardLanPort] = useState('');
+  const [forwardError, setForwardError] = useState('');
+  const [forwardBusy, setForwardBusy] = useState(false);
+  const [lanIps, setLanIps] = useState<string[]>([]);
   const [toast, setToast] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,13 +126,16 @@ export default function App() {
     const off5 = api.onDevicesUpdated(payload => {
       if (Array.isArray(payload)) setDevices(payload);
     });
+    const off6 = api.onForwardsUpdated(setForwards);
     void refreshEnv();
     void refreshDevices();
     void api.settings().then(setSettings).catch(() => {});
+    void api.forwards().then(setForwards).catch(() => {});
+    void api.lanIps().then(setLanIps).catch(() => {});
     void refreshImages();
     api.ready();
     return () => {
-      off1(); off2(); off3(); off4(); off5();
+      off1(); off2(); off3(); off4(); off5(); off6();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       if (savedHintTimer.current) clearTimeout(savedHintTimer.current);
     };
@@ -256,6 +266,46 @@ export default function App() {
     } finally { setEnvProgress(null); }
   };
 
+  const openForward = (device: Device) => {
+    if (!device.running) { notify('请先启动设备再配置端口转发'); return; }
+    setForwardDeviceId(device.id);
+    setForwardError('');
+    setForwardLanPort('');
+    void api.lanIps().then(setLanIps).catch(() => {});
+  };
+
+  const handleStartForward = async (deviceId: string, guestPort: number, lanPort?: number) => {
+    setForwardError('');
+    setForwardBusy(true);
+    try {
+      const info = await api.startForward(deviceId, { guestPort, lanPort });
+      setForwards(await api.forwards());
+      notify(`已开启端口转发：${info.address}`);
+      return info;
+    } catch (err) {
+      setForwardError(String(err));
+      return null;
+    } finally { setForwardBusy(false); }
+  };
+
+  const handleStopForward = async (id: string) => {
+    setForwardError('');
+    setForwardBusy(true);
+    try {
+      await api.stopForward(id);
+      setForwards(await api.forwards());
+      notify('已关闭端口转发');
+    } catch (err) { setForwardError(String(err)); }
+    finally { setForwardBusy(false); }
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('已复制到剪贴板');
+    } catch { notify(`复制失败，请手动复制：${text}`); }
+  };
+
   const envRows = [
     { label: 'Java (JDK)', path: env?.java || '', ok: Boolean(env?.java), check: true },
     { label: 'SDK 根目录', path: env?.sdkRoot || '', ok: true, check: false },
@@ -342,10 +392,26 @@ export default function App() {
                         <span className="tag">{device.ramGb} GB</span>
                         <span className="tag tag-meta">{device.width} × {device.height} | {device.dpi} DPI</span>
                       </div>
-                      <div className="device-sub mono">{device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}</div>
+                      <div className="device-sub mono">
+                        {device.tag.includes('playstore') ? 'Google Play 版' : 'Google APIs 版'} · ADB emulator-{device.adbPort}
+                        {device.adbTcpPort ? ` (TCP ${device.adbTcpPort})` : ''} · IP {device.guestIp || '10.0.2.15'}
+                        {device.hostIp ? ` → 宿主机 ${device.hostIp}` : ''}
+                      </div>
+                      {forwards.filter(f => f.deviceId === device.id).map(f => (
+                        <div className="device-forward-line mono" key={f.id}>
+                          <Network size={12} />
+                          <span>{f.kind === 'adb' ? 'ADB 局域网' : `车机 ${f.guestPort} 端口`}：{f.address}</span>
+                          <button type="button" className="link-btn" onClick={() => void copyText(f.usage)} title="复制访问命令/地址">
+                            <Copy size={11} />复制
+                          </button>
+                        </div>
+                      ))}
                     </div>
                     <div className="device-control">
                       <div className="row-buttons">
+                        <button type="button" className="icon-action" title={device.running ? '配置局域网端口转发' : '请先启动设备再配置端口转发'}
+                          disabled={!device.running || busyId === device.id}
+                          onClick={() => openForward(device)}><Network size={15} /></button>
                         <button type="button" className="icon-action" title={device.running ? '请先停止设备再编辑' : '编辑设备'}
                           disabled={device.running || busyId === device.id}
                           onClick={() => openEdit(device)}><Pencil size={15} /></button>
@@ -480,6 +546,92 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {forwardDeviceId && (() => {
+        const device = devices.find(d => d.id === forwardDeviceId);
+        const active = forwards.filter(f => f.deviceId === forwardDeviceId);
+        const adbForward = active.find(f => f.kind === 'adb');
+        if (!device) return null;
+        return (
+          <div className="modal-backdrop" onClick={() => forwardBusy ? null : setForwardDeviceId(null)}>
+            <div className="modal" onClick={e => e.stopPropagation()}>
+              <header className="modal-head">
+                <h2>局域网端口转发</h2>
+                <button type="button" className="icon-btn" disabled={forwardBusy} onClick={() => setForwardDeviceId(null)}><X size={17} /></button>
+              </header>
+              <div className="modal-body">
+                <div className="forward-device mono">
+                  <strong>{device.name}</strong>
+                  <span>ADB emulator-{device.adbPort}（TCP {device.adbTcpPort}）· 虚拟 IP {device.guestIp || '10.0.2.15'} · 宿主机 {device.hostIp || '10.0.2.2'}</span>
+                </div>
+                <div className="forward-section">
+                  <div className="forward-section-title">一键开启 ADB 局域网访问</div>
+                  <p className="muted">开启后，局域网内其他电脑可直接 <span className="mono">adb connect</span> 到这台车机，无需管理员权限。</p>
+                  {adbForward ? (
+                    <div className="forward-active">
+                      <div className="forward-active-line mono">
+                        <span>{adbForward.usage}</span>
+                        <button type="button" className="btn btn-sm" onClick={() => void copyText(adbForward.usage)}><Copy size={13} />复制</button>
+                      </div>
+                      <div className="forward-active-line">
+                        <span className="muted">监听 0.0.0.0:{adbForward.lanPort} → 127.0.0.1:{adbForward.localPort}</span>
+                        <button type="button" className="btn btn-sm danger-btn" disabled={forwardBusy} onClick={() => void handleStopForward(adbForward.id)}>关闭转发</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn btn-primary" disabled={forwardBusy}
+                      onClick={() => void handleStartForward(device.id, 5555)}>
+                      {forwardBusy ? <Loader2 size={14} className="spin" /> : <Network size={14} />}一键开启 ADB 局域网访问
+                    </button>
+                  )}
+                </div>
+                <div className="forward-section">
+                  <div className="forward-section-title">转发车机自定义端口（如车机上的 HTTP 服务）</div>
+                  <div className="grid-2">
+                    <label className="field">车机内端口
+                      <input type="number" min={1} max={65535} value={forwardGuestPort}
+                        onChange={e => setForwardGuestPort(e.target.value)} placeholder="例如 8080" />
+                    </label>
+                    <label className="field">局域网端口（留空自动分配）
+                      <input type="number" min={1} max={65535} value={forwardLanPort}
+                        onChange={e => setForwardLanPort(e.target.value)} placeholder="自动分配" />
+                    </label>
+                  </div>
+                  <button type="button" className="btn" disabled={forwardBusy || !forwardGuestPort}
+                    onClick={() => void handleStartForward(device.id, Number(forwardGuestPort), forwardLanPort ? Number(forwardLanPort) : undefined)}>
+                    <Plus size={14} />添加端口转发
+                  </button>
+                </div>
+                {active.filter(f => f.kind === 'service').length > 0 && (
+                  <div className="forward-section">
+                    <div className="forward-section-title">已开启的服务转发</div>
+                    {active.filter(f => f.kind === 'service').map(f => (
+                      <div className="forward-active" key={f.id}>
+                        <div className="forward-active-line mono">
+                          <span>{f.usage}</span>
+                          <button type="button" className="btn btn-sm" onClick={() => void copyText(f.usage)}><Copy size={13} />复制</button>
+                        </div>
+                        <div className="forward-active-line">
+                          <span className="muted">车机 {f.guestPort} → 0.0.0.0:{f.lanPort} → 127.0.0.1:{f.localPort}</span>
+                          <button type="button" className="btn btn-sm danger-btn" disabled={forwardBusy} onClick={() => void handleStopForward(f.id)}>关闭</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="forward-hint">
+                  本机局域网 IP：{lanIps.length ? lanIps.join('、') : '未检测到（请确认已连接网络）'}。
+                  若外部设备无法访问，请在 Windows 防火墙中允许 COSI 通过专用网络。
+                </div>
+                {forwardError && <div className="error-box"><AlertCircle size={14} />{forwardError}</div>}
+              </div>
+              <footer className="modal-foot">
+                <button type="button" className="btn" disabled={forwardBusy} onClick={() => setForwardDeviceId(null)}>关闭</button>
+              </footer>
+            </div>
+          </div>
+        );
+      })()}
 
       {creating && (
         <div className="modal-backdrop" onClick={() => busyId ? null : setCreating(false)}>

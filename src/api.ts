@@ -1,4 +1,4 @@
-import type { Device, EnvStatus, ImageOption, NewDeviceInput, Progress, Settings } from './types';
+import type { Device, EnvStatus, ForwardInfo, ImageOption, NewDeviceInput, Progress, Settings } from './types';
 
 const invoke = <T>(channel: string, ...args: unknown[]) => window.cosi.invoke(channel, ...args) as Promise<T>;
 const on = <T>(channel: string, handler: (payload: T) => void) => window.cosi.on(channel, payload => handler(payload as T));
@@ -18,6 +18,11 @@ export const api = {
   startDevice: (id: string) => invoke<{ started: boolean }>('devices:start', id),
   stopDevice: (id: string) => invoke<{ stopped: boolean }>('devices:stop', id),
   deleteDevice: (id: string) => invoke<{ deleted: boolean }>('devices:delete', id),
+  forwards: () => invoke<ForwardInfo[]>('forwards:list'),
+  startForward: (deviceId: string, options?: { guestPort?: number; lanPort?: number }) =>
+    invoke<ForwardInfo>('forwards:start', deviceId, options || {}),
+  stopForward: (id: string) => invoke<{ stopped: boolean }>('forwards:stop', id),
+  lanIps: () => invoke<string[]>('host:lan-ips'),
   settings: () => invoke<Settings>('settings:get'),
   saveSettings: (patch: Partial<Settings>) => invoke<Settings>('settings:save', patch),
   onEnvProgress: (fn: (p: Progress) => void) => on<Progress>('env:progress', fn),
@@ -25,4 +30,5 @@ export const api = {
   onEnvError: (fn: (e: { message: string }) => void) => on<{ message: string }>('env:error', fn),
   onImageProgress: (fn: (p: Progress & { imageId: string }) => void) => on<Progress & { imageId: string }>('image:progress', fn),
   onDevicesUpdated: (fn: (d: Device[] | { error: string }) => void) => on<Device[] | { error: string }>('devices:updated', fn),
+  onForwardsUpdated: (fn: (f: ForwardInfo[]) => void) => on<ForwardInfo[]>('forwards:updated', fn),
 };

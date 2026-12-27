@@ -882,9 +882,14 @@ async function deviceStatuses(settings) {
   const state = loadState();
   return Promise.all(state.devices.map(async d => {
     const running = Boolean(runningProcess(d.id));
+    const adbPort = d.adbPort || 0;
     return {
       ...d,
       running,
+      adbPort,
+      adbTcpPort: adbPort ? adbPort + 1 : 0,
+      guestIp: '10.0.2.15',
+      hostIp: '10.0.2.2',
       screenshot: running ? await screenshot(settings, d) : '',
     };
   }));
@@ -913,6 +918,8 @@ module.exports = {
   imagesDir,
   ensureImagesLink,
   buildEnv,
+  run,
+  adbPath,
   environmentStatus,
   prepareEnvironment,
   listImages,

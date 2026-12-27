@@ -4,6 +4,7 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 
 - 「环境设置」页集中配置依赖路径、一键安装依赖，并在 AAOS 镜像存放路径下方下载 / 删除 **官方 AAOS 系统镜像**（Android 16 ~ 11，Google Play / Google APIs 版）
 - 新建设备时从已下载镜像中选择，并配置分辨率 / DPI / CPU / 内存；设备支持 **启动 / 停止 / 编辑 / 删除**
+- 设备列表显示 ADB 端口与虚拟 IP，支持 **一键配置局域网端口转发**，让局域网其他设备访问车机 ADB 或车机内服务
 - 不捆绑 Android Studio，也不预装依赖与镜像，按需安装
 
 ## 环境要求
@@ -51,6 +52,15 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 - 运行中设备左侧缩略图由 `adb exec-out screencap -p` 实时抓取；未开机显示车机占位图。
 - 停止时先执行 `adb emu kill`，超时后终止模拟器进程。
 - 关闭 COSI 主窗口时会自动停止所有正在运行的设备。
+
+### 设备 IP 与局域网端口转发
+
+- 每个模拟器实例通过宿主机内的 NAT 虚拟路由获得固定虚拟 IP `10.0.2.15`，访问宿主机用 `10.0.2.2`（DNS `10.0.2.3`），**没有独立局域网 IP**；多个实例各自独立，不能直接互相访问。
+- 设备列表在名称下方显示 `ADB emulator-<端口> (TCP <端口+1>) · IP 10.0.2.15 → 宿主机 10.0.2.2`。
+- 点击运行中设备右侧的 **网络图标** 打开「局域网端口转发」：
+  - **一键开启 ADB 局域网访问**：自动分配端口并监听 `0.0.0.0:<局域网端口>`，中继到模拟器的 ADB TCP 端口，显示 `adb connect <本机局域网IP>:<端口>`（可一键复制），无需管理员权限或 `netsh portproxy`。
+  - **转发车机自定义端口**：输入车机内端口（如 `8080`），通过 `adb forward` + 内置 TCP 中继映射到局域网端口，显示 `http://<本机局域网IP>:<端口>`。
+  - 停止设备或关闭 COSI 时会自动清理转发；若外部设备无法访问，请在 Windows 防火墙中允许 COSI 通过专用网络。
 
 ### 支持的官方镜像（x86_64）
 
@@ -101,13 +111,13 @@ COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器�
 COSI 默认走国内镜像（`mirrors.cloud.tencent.com/AndroidSDK`、`mirrors.tuna.tsinghua.edu.cn/Adoptium`），无需代理；支持断点续传，中断后重试会接着已下载部分继续，已完成的 zip 会复用缓存。若在「设置」中指定了自定义 SDK/JDK 路径，则会直接复用本机已有环境。
 
 **Q：能否用 ADB 连接 COSI 里的车机？**
-可以。设备运行后通过 `adb connect 127.0.0.1:<adb端口+1>` 或直接对 `emulator-<端口>` 执行 ADB 命令，例如 `adb -s emulator-5554 shell getprop ro.build.version.release`。注意 AAOS 模拟器是纯软件镜像，没有真实车机的 USB VID。
+可以。设备运行后通过 `adb connect 127.0.0.1:<adb端口+1>` 或直接对 `emulator-<端口>` 执行 ADB 命令，例如 `adb -s emulator-5554 shell getprop ro.build.version.release`。若要让局域网内其他电脑连接，点击设备行的网络图标「一键开启 ADB 局域网访问」，再执行 `adb connect <本机局域网IP>:<转发端口>`。注意 AAOS 模拟器是纯软件镜像，没有真实车机的 USB VID。
 
 **Q：command-line tools 是什么，用来干什么？**
 Android SDK Command-Line Tools 是 Google 官方的命令行工具包，提供 `avdmanager`（创建/管理 AVD 设备配置）与 `sdkmanager`（查询/管理 SDK 包）。COSI 现按 AOSP 官方 `create_avd_config.sh` 格式直接生成 AVD 配置，组件与系统镜像下载也已改为国内镜像直连 + 断点续传，因此不再调用这两个命令；仍保留该组件的安装与路径配置以便与标准 Android SDK 环境兼容。
 
-**Q：为什么设备列表只有启动/停止/编辑/删除？**
-按设计定位，COSI 只负责官方 AAOS 镜像的下载与模拟器生命周期管理，不提供快照、多开配置、应用安装等附加功能。
+**Q：为什么设备列表只有启动/停止/编辑/删除/端口转发？**
+按设计定位，COSI 只负责官方 AAOS 镜像的下载、模拟器生命周期管理与网络访问，不提供快照、多开配置、应用安装等附加功能。
 
 ## 开发构建
 

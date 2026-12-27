@@ -3,6 +3,7 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const sdk = require('./sdk.cjs');
+const forward = require('./forward.cjs');
 
 let win = null;
 let pollTimer = null;
@@ -37,6 +38,12 @@ async function pushStatus() {
     const devices = await sdk.deviceStatuses(settings);
     if (!includeShot) devices.forEach(d => { d.screenshot = ''; });
     send('devices:updated', devices);
+    const runningIds = new Set(devices.filter(d => d.running).map(d => d.id));
+    const stale = forward.listForwards().filter(f => !runningIds.has(f.deviceId));
+    if (stale.length) {
+      for (const f of stale) await forward.stopForward(sdk, f.id);
+      pushForwards();
+    }
   } catch (err) {
     send('devices:updated', { error: err.message });
   } finally {
@@ -56,6 +63,10 @@ async function pushEnvStatus() {
   } catch (err) {
     send('env:error', { message: err.message });
   }
+}
+
+function pushForwards() {
+  send('forwards:updated', forward.listForwards());
 }
 
 async function installDependencies() {
@@ -108,8 +119,10 @@ function registerIpc() {
   ipcMain.handle('app:minimize', () => win && win.minimize());
   ipcMain.handle('app:close', () => {
     const state = sdk.loadState();
-    Promise.all(state.devices.map(d => sdk.stopDevice(state.settings, d.id)))
-      .catch(() => {}).finally(() => win && win.close());
+    Promise.all([
+      forward.stopAllForwards(sdk),
+      ...state.devices.map(d => sdk.stopDevice(state.settings, d.id)),
+    ]).catch(() => {}).finally(() => win && win.close());
   });
   ipcMain.handle('env:status', async () => sdk.environmentStatus(currentSettings()));
   ipcMain.handle('env:install', () => installDependencies());
@@ -150,6 +163,8 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle('devices:stop', async (_e, id) => {
+    await forward.stopDeviceForwards(sdk, id);
+    pushForwards();
     const result = await sdk.stopDevice(currentSettings(), id);
     await pushStatus();
     return result;
@@ -159,6 +174,20 @@ function registerIpc() {
     await pushStatus();
     return result;
   });
+  ipcMain.handle('forwards:list', () => forward.listForwards());
+  ipcMain.handle('forwards:start', async (_e, deviceId, options) => {
+    await requireDependencies();
+    if (!sdk.runningProcess(deviceId)) throw new Error('请先启动设备再配置端口转发');
+    const info = await forward.startForward(sdk, deviceId, options || {});
+    pushForwards();
+    return info;
+  });
+  ipcMain.handle('forwards:stop', async (_e, id) => {
+    const result = await forward.stopForward(sdk, id);
+    pushForwards();
+    return result;
+  });
+  ipcMain.handle('host:lan-ips', () => forward.hostLanIps());
   ipcMain.handle('settings:get', () => sdk.loadState().settings);
   ipcMain.handle('settings:save', (_e, patch) => {
     const state = sdk.loadState();
@@ -188,5 +217,6 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (pollTimer) clearInterval(pollTimer);
+  forward.stopAllForwards(sdk).catch(() => {});
   app.quit();
 });

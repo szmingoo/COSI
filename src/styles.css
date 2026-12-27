@@ -130,6 +130,11 @@ button { cursor: pointer; }
 .tag-android { background: #102a4d; color: #fff; }
 .tag-meta { color: #7b8596; }
 .device-sub { font-size: 11px; color: #9aa3b2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-forward-line {
+  display: flex; align-items: center; gap: 6px; margin-top: 4px;
+  font-size: 11px; color: var(--blue);
+}
+.device-forward-line .link-btn { margin-left: auto; padding: 0 4px; font-size: 11px; }
 .device-control { flex: none; display: flex; align-items: center; gap: 12px; }
 .row-buttons { display: flex; gap: 6px; }
 .icon-action {
@@ -260,6 +265,25 @@ button { cursor: pointer; }
 .download-card-head .mono { margin-left: auto; font-size: 11px; color: #5b769e; font-weight: 400; }
 .error-box.inline-error { margin: 0 0 14px; }
 .image-empty .link-btn { margin-top: 8px; }
+/* 局域网端口转发 */
+.forward-device {
+  display: flex; flex-direction: column; gap: 4px; margin-bottom: 16px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafd;
+}
+.forward-device strong { font-size: 13px; }
+.forward-device span { font-size: 11px; color: var(--muted); }
+.forward-section { margin-bottom: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.forward-section-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.forward-section p { font-size: 12px; margin: 0 0 10px; }
+.forward-active {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  border: 1px solid #dbe8ff; border-radius: 8px; background: #f3f8ff; margin-bottom: 10px;
+}
+.forward-active-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.forward-active-line.mono { color: var(--blue); font-size: 12px; word-break: break-all; }
+.forward-active-line .btn { flex: none; }
+.danger-btn { color: #d33d45; }
+.forward-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
   padding: 9px 16px; border-radius: 8px; background: #1e2430; color: #fff; font-size: 12px; z-index: 30;

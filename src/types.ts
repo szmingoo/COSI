@@ -11,9 +11,26 @@ export interface Device {
   ramGb: number;
   cpuCores: number;
   adbPort?: number;
+  adbTcpPort?: number;
+  guestIp?: string;
+  hostIp?: string;
   createdAt: string;
   running: boolean;
   screenshot?: string;
+}
+
+export interface ForwardInfo {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  adbSerial: string;
+  guestPort: number;
+  lanPort: number;
+  localPort: number;
+  kind: 'adb' | 'service';
+  hostIps: string[];
+  address: string;
+  usage: string;
 }
 
 export interface ImageOption {
