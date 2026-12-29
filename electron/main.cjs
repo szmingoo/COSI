@@ -14,6 +14,8 @@ const autoForwardSuppressed = new Set();
 const autoForwardAt = new Map();
 let preparing = false;
 let installingImage = false;
+let shuttingDown = false;
+let shutdownPromise = null;
 let lastEnvProgress = { stage: '', percent: -1, at: 0 };
 
 function reportEnvProgress(progress) {
@@ -170,18 +172,30 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
+function cleanupAll(state) {
+  return Promise.all([
+    forward.stopAllForwards(sdk),
+    ...state.devices.map(d => sdk.stopDevice(state.settings, d.id)),
+  ]).catch(err => sdk.logLine(`shutdown cleanup: ${err.message}`));
+}
+
+// 立即关窗，设备与转发清理放到后台执行，避免点击关闭按钮后长时间无响应
+function beginShutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const state = sdk.loadState();
+  sdk.writeRuntimeState(state.devices.map(d => ({ ...d, running: false })));
+  sdk.clearRuntimeState();
+  shutdownPromise = cleanupAll(state);
+  if (win && !win.isDestroyed()) win.close();
+}
+
 function registerIpc() {
   ipcMain.handle('app:minimize', () => win && win.minimize());
   ipcMain.handle('app:close', () => {
-    const state = sdk.loadState();
-    Promise.all([
-      forward.stopAllForwards(sdk),
-      ...state.devices.map(d => sdk.stopDevice(state.settings, d.id)),
-    ]).catch(() => {}).finally(() => {
-      sdk.writeRuntimeState(sdk.loadState().devices.map(d => ({ ...d, running: false })));
-      sdk.clearRuntimeState();
-      if (win) win.close();
-    });
+    beginShutdown();
+    return true;
   });
   ipcMain.handle('env:status', async () => sdk.environmentStatus(currentSettings()));
   ipcMain.handle('env:install', () => installDependencies());
@@ -296,7 +310,16 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (pollTimer) clearInterval(pollTimer);
-  forward.stopAllForwards(sdk).catch(() => {}).finally(() => sdk.clearRuntimeState());
-  app.quit();
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const finish = () => {
+    sdk.clearRuntimeState();
+    app.quit();
+  };
+  const timeout = new Promise(resolve => setTimeout(resolve, 20000));
+  const cleanup = shutdownPromise || (() => {
+    const state = sdk.loadState();
+    sdk.writeRuntimeState(state.devices.map(d => ({ ...d, running: false })));
+    return cleanupAll(state);
+  })();
+  Promise.race([cleanup, timeout]).finally(finish);
 });
