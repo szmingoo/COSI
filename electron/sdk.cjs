@@ -723,6 +723,20 @@ async function allocatePort(settings, excludeId = '') {
   throw new Error('没有可用的模拟器端口（5554–5584，ADB 自动发现范围）');
 }
 
+// gRPC bridge lets CockpitPilot inject VHAL properties on user-build AAOS images.
+async function allocateGrpcPort(adbPort) {
+  const used = new Set(loadState().devices.map(d => d.grpcPort).filter(Boolean));
+  for (let port = (adbPort && adbPort + 1000) || 6554; port <= 7554; port++) {
+    if (used.has(port)) continue;
+    if (await isPortFree(port)) return port;
+  }
+  for (let port = 6554; port <= 7554; port++) {
+    if (used.has(port)) continue;
+    if (await isPortFree(port)) return port;
+  }
+  throw new Error('没有可用的模拟器 gRPC 端口');
+}
+
 function updateConfigIni(iniPath, values) {
   const existing = fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : '';
   const lines = existing.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'));
@@ -989,7 +1003,10 @@ async function startDevice(settings, id) {
     port = await allocatePort(settings, id);
   }
   if (port !== device.adbPort) { device.adbPort = port; saveState(state); }
-  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-no-snapshot-load', '-no-boot-anim', '-gpu', 'swiftshader_indirect'], {
+  const grpcPort = device.grpcPort && await isPortFree(device.grpcPort) ? device.grpcPort : await allocateGrpcPort(port);
+  device.grpcPort = grpcPort;
+  saveState(state);
+  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-grpc', String(grpcPort), '-no-snapshot-load', '-no-boot-anim', '-gpu', 'swiftshader_indirect'], {
     env: buildEnv(settings),
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1002,7 +1019,7 @@ async function startDevice(settings, id) {
   child.on('close', () => processes.delete(id));
   processes.set(id, child);
   logLine(`startDevice spawn: ${id} pid ${child.pid} port ${port}`);
-  return { started: true, adbPort: port };
+  return { started: true, adbPort: port, grpcPort };
 }
 
 async function stopDevice(settings, id) {

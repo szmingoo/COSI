@@ -1,6 +1,6 @@
 {
   "name": "cosi",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "COSI - Android Automotive OS 模拟器管理程序",
   "main": "electron/main.cjs",
   "author": "Cockpit Lab",

@@ -37,7 +37,7 @@ if (!/^\s*output:\s*release\s*$/m.test(config)) {
 
 // 3. 构建前端并打包（不传递任何输出目录覆盖参数）
 run('npm', ['run', 'build']);
-run('npx', ['electron-builder', '--win', '--x64']);
+run('node', [path.join(root, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js'), '--win', '--x64']);
 
 // 4. 清理打包中间目录，只保留最终产物
 for (const name of ['win-unpacked', 'win-unpacked.tmp']) {
