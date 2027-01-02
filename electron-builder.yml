@@ -9,6 +9,8 @@ files:
   - package.json
 win:
   icon: build/icon.ico
+  signtoolOptions:
+    certificateSubjectName: szm
   target:
     - target: nsis
       arch:
