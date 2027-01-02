@@ -73,7 +73,6 @@ function defaultSettings() {
     platformToolsPath: '',
     imagesPath: '',
     repoBase: REPO_BASE,
-    chineseInput: true,
   };
 }
 
@@ -802,6 +801,7 @@ function writeAvdFiles(settings, id, input, name, api, tag, abi, abiDir) {
     'runtime.network.latency': 'none',
     'runtime.network.speed': 'full',
     'cosi.display_name': name,
+    'cosi.install_pinyin_ime': input.installPinyinIme === false ? 'no' : 'yes',
   };
   // 保留用户已有 AVD 的额外字段（如 userdata.img 路径等）
   const ini = path.join(avdDir, 'config.ini');
@@ -843,6 +843,7 @@ async function createDevice(settings, input) {
     dpi: Number(input.dpi) || 160,
     ramGb: Number(input.ramGb) || 2,
     cpuCores: Number(input.cpuCores) || 2,
+    installPinyinIme: input.installPinyinIme !== false,
     adbPort: await allocatePort(settings),
     createdAt: new Date().toISOString(),
   };
@@ -875,6 +876,7 @@ async function updateDevice(settings, id, input) {
     dpi: input.dpi ?? device.dpi,
     ramGb: input.ramGb ?? device.ramGb,
     cpuCores: input.cpuCores ?? device.cpuCores,
+    installPinyinIme: input.installPinyinIme ?? device.installPinyinIme,
   }, name, api, tag, abi, abiDir);
   Object.assign(device, {
     name,
@@ -887,6 +889,9 @@ async function updateDevice(settings, id, input) {
     dpi: Number(input.dpi) || device.dpi,
     ramGb: Number(input.ramGb) || device.ramGb,
     cpuCores: Number(input.cpuCores) || device.cpuCores,
+    installPinyinIme: input.installPinyinIme === undefined
+      ? (device.installPinyinIme !== false)
+      : Boolean(input.installPinyinIme),
   });
   saveState(state);
   return device;
@@ -1020,12 +1025,16 @@ async function startDevice(settings, id) {
   child.on('close', () => processes.delete(id));
   processes.set(id, child);
   logLine(`startDevice spawn: ${id} pid ${child.pid} port ${port}`);
-  // 启动完成后后台清理整台实例缓存，不阻塞启动界面
+  // 启动完成后后台清理缓存并按需安装拼音输入法，不阻塞启动界面
+  const installPinyin = device.installPinyinIme !== false;
   void (async () => {
     try {
-      if (await waitAdbBoot(adbPath(settings), port, 90000)) await clearDeviceCaches(settings, port);
+      if (await waitAdbBoot(adbPath(settings), port, 90000)) {
+        await ensurePinyinIme(settings, port, installPinyin);
+        await clearDeviceCaches(settings, port);
+      }
     } catch (err) {
-      logLine(`clearDeviceCaches: ${err.message}`);
+      logLine(`post-start: ${err.message}`);
     }
   })();
   return { started: true, adbPort: port, grpcPort };
@@ -1128,6 +1137,7 @@ async function reconcileDevices(settings) {
       dpi: Number(cfg['hw.lcd.density']) || 160,
       ramGb: Math.round((Number(cfg['hw.ramSize']) || 2048) / 1024),
       cpuCores: Number(cfg['hw.cpu.ncore']) || 2,
+      installPinyinIme: cfg['cosi.install_pinyin_ime'] !== 'no',
       adbPort: 0,
       createdAt: new Date().toISOString(),
       restored: true,
@@ -1199,9 +1209,11 @@ async function deleteDevice(settings, id) {
   return { deleted: true };
 }
 
-// ---- 中文输入：内置 ADBKeyboard，启用后可通过 ADB_INPUT_TEXT 广播注入中文 ----
-const ADB_KEYBOARD_PKG = 'com.android.adbkeyboard';
-const ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME';
+// ---- 中文输入：内置 AOSP 拼音输入法，按设备选项自动安装并设为实例默认输入法 ----
+const PINYIN_IME_PKG = 'com.android.inputmethod.pinyin';
+const PINYIN_IME_ID = 'com.android.inputmethod.pinyin/.PinyinIME';
+const DEFAULT_IME = 'com.google.android.apps.automotive.inputmethod/.InputMethodService';
+const LEGACY_ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME';
 
 async function waitAdbBoot(adb, serial, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs;
@@ -1215,15 +1227,16 @@ async function waitAdbBoot(adb, serial, timeoutMs = 90000) {
   return false;
 }
 
-function adbKeyboardApk() {
-  const bundled = path.join(__dirname, '..', 'build', 'ADBKeyboard.apk');
-  const target = path.join(dataDir(), 'runtime', 'ADBKeyboard.apk');
-  if (!fs.existsSync(target)) {
-    if (!fs.existsSync(bundled)) return '';
-    ensureDir(path.dirname(target));
-    fs.copyFileSync(bundled, target);
+function pinyinImeApk() {
+  const bundled = path.join(__dirname, '..', 'build', 'PinyinIME.apk');
+  const target = path.join(dataDir(), 'runtime', 'PinyinIME.apk');
+  if (fs.existsSync(bundled)) {
+    if (!fs.existsSync(target) || fs.statSync(target).size !== fs.statSync(bundled).size) {
+      ensureDir(path.dirname(target));
+      fs.copyFileSync(bundled, target);
+    }
   }
-  return target;
+  return fs.existsSync(target) ? target : (fs.existsSync(bundled) ? bundled : '');
 }
 
 // ---- 实例缓存清理：启动完成后与关闭前清理整台模拟器的应用缓存，避免着色器/渲染缓存损坏导致崩溃 ----
@@ -1246,82 +1259,83 @@ async function clearDeviceCaches(settings, port) {
   return true;
 }
 
-const chineseInputInflight = new Set();
+const pinyinInflight = new Set();
 
-async function ensureChineseInput(settings, port) {
-  if (!settings || settings.chineseInput === false) return false;
+async function currentInputMethod(adb, serial) {
+  const res = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+    allowFailure: true, timeout: 8000,
+  });
+  return String(res.stdout || '').trim();
+}
+
+async function runningUserIds(adb, serial) {
+  const res = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'users'], {
+    allowFailure: true, timeout: 8000,
+  });
+  const ids = [];
+  const re = /UserInfo\{(\d+):[^}]*\}\s*running/g;
+  let m;
+  while ((m = re.exec(String(res.stdout || '')))) ids.push(Number(m[1]));
+  return ids.length ? ids : [0];
+}
+
+// 实例启动后按设备选项自动安装内置 AOSP 拼音输入法并设为默认输入法
+async function ensurePinyinIme(settings, port, enabled = true) {
   const adb = adbPath(settings);
   if (!port || !fs.existsSync(adb)) return false;
   const serial = `emulator-${port}`;
-  if (chineseInputInflight.has(serial)) return false;
-  chineseInputInflight.add(serial);
+  if (pinyinInflight.has(serial)) return false;
+  pinyinInflight.add(serial);
   try {
-    const imeList = await run(adb, ['-s', serial, 'shell', 'ime', 'list', '-s'], {
-      allowFailure: true, timeout: 8000,
-    });
-    const available = String(imeList.stdout || '').includes(ADB_KEYBOARD_IME);
-    const current = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
-      allowFailure: true, timeout: 8000,
-    });
-    // 必须同时满足：系统已注册该输入法、且当前默认输入法就是它，才算就绪
-    if (available && String(current.stdout || '').trim() === ADB_KEYBOARD_IME) return true;
-    if (!(await waitAdbBoot(adb, serial))) {
-      logLine(`chineseInput: boot not completed ${serial}`);
-      return false;
-    }
-    const apk = adbKeyboardApk();
-    if (!apk) {
-      logLine('chineseInput: ADBKeyboard.apk not found');
-      return false;
-    }
-    if (!available) {
-      const installed = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', ADB_KEYBOARD_PKG], {
-        allowFailure: true, timeout: 8000,
-      });
-      if (!String(installed.stdout || '').includes(ADB_KEYBOARD_PKG)) {
-        const res = await run(adb, ['-s', serial, 'install', '-r', apk], {
-          allowFailure: true, timeout: 30000,
+    if (!(await waitAdbBoot(adb, serial))) return false;
+    const current = await currentInputMethod(adb, serial);
+    if (!enabled) {
+      if (current === LEGACY_ADB_KEYBOARD_IME || current === PINYIN_IME_ID) {
+        await run(adb, ['-s', serial, 'shell', 'ime', 'set', DEFAULT_IME], {
+          allowFailure: true, timeout: 8000,
         });
-        logLine(`chineseInput install ${serial}: ${`${res.stdout || ''} ${res.stderr || ''}`.trim()}`);
+        await run(adb, ['-s', serial, 'shell', 'ime', 'disable', LEGACY_ADB_KEYBOARD_IME], {
+          allowFailure: true, timeout: 8000,
+        });
+        logLine(`pinyinIme ${serial}: disabled ime=${await currentInputMethod(adb, serial)}`);
       }
-      await run(adb, ['-s', serial, 'shell', 'ime', 'enable', ADB_KEYBOARD_IME], {
+      return true;
+    }
+    const apk = pinyinImeApk();
+    if (!apk) {
+      logLine('pinyinIme: PinyinIME.apk not found');
+      return false;
+    }
+    const users = await runningUserIds(adb, serial);
+    for (const uid of users) {
+      const list = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', '--user', String(uid), PINYIN_IME_PKG], {
+        allowFailure: true, timeout: 8000,
+      });
+      if (!String(list.stdout || '').includes(PINYIN_IME_PKG)) {
+        const res = await run(adb, ['-s', serial, 'install', '-r', '--user', String(uid), apk], {
+          allowFailure: true, timeout: 60000,
+        });
+        logLine(`pinyinIme install ${serial} user ${uid}: ${`${res.stdout || ''} ${res.stderr || ''}`.trim()}`);
+      }
+    }
+    if (current === LEGACY_ADB_KEYBOARD_IME) {
+      await run(adb, ['-s', serial, 'shell', 'ime', 'disable', LEGACY_ADB_KEYBOARD_IME], {
         allowFailure: true, timeout: 8000,
       });
     }
-    const set = await run(adb, ['-s', serial, 'shell', 'ime', 'set', ADB_KEYBOARD_IME], {
+    const en = await run(adb, ['-s', serial, 'shell', 'ime', 'enable', PINYIN_IME_ID], {
       allowFailure: true, timeout: 8000,
     });
-    const setOut = `${set.stdout || ''} ${set.stderr || ''}`.trim();
-    const after = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+    const set = await run(adb, ['-s', serial, 'shell', 'ime', 'set', PINYIN_IME_ID], {
       allowFailure: true, timeout: 8000,
     });
-    const ok = String(after.stdout || '').trim() === ADB_KEYBOARD_IME
-      && !/Unknown input method|cannot be selected/i.test(setOut);
-    logLine(`chineseInput ${serial}: ${ok ? 'ready' : 'failed'} ime=${String(after.stdout || '').trim()} ${setOut}`);
+    const after = await currentInputMethod(adb, serial);
+    const ok = after === PINYIN_IME_ID;
+    logLine(`pinyinIme ${serial}: ${ok ? 'ready' : 'failed'} users=${users.join(',')} ime=${after} ${`${en.stderr || ''} ${set.stderr || ''}`.trim()}`);
     return ok;
   } finally {
-    chineseInputInflight.delete(serial);
+    pinyinInflight.delete(serial);
   }
-}
-
-async function inputText(settings, port, text) {
-  if (!settings || settings.chineseInput === false) throw new Error('请先在「环境配置」勾选「启用中文输入」');
-  const value = String(text ?? '');
-  if (!value) return { sent: false };
-  const adb = adbPath(settings);
-  if (!port || !fs.existsSync(adb)) throw new Error('ADB 不可用或设备未运行');
-  const serial = `emulator-${port}`;
-  await ensureChineseInput(settings, port);
-  // 含引号/换行等字符改用 ADBKeyboard 的 base64 广播，避免远端 shell 解析出错
-  const useB64 = /['"\r\n\\]/.test(value);
-  const payload = useB64 ? Buffer.from(value, 'utf8').toString('base64') : value;
-  const action = useB64 ? 'ADB_INPUT_B64' : 'ADB_INPUT_TEXT';
-  const cmd = `am broadcast -a ${action} --es msg '${payload.replace(/'/g, "'\\''")}'`;
-  const res = await run(adb, ['-s', serial, 'shell', cmd], { allowFailure: true, timeout: 10000 });
-  const output = `${res.stdout || ''} ${res.stderr || ''}`.trim();
-  if (/error:|exception/i.test(output)) throw new Error(output.slice(-400));
-  logLine(`inputText ${serial}: ${action} len=${value.length}`);
-  return { sent: true };
 }
 
 module.exports = {
@@ -1361,7 +1375,6 @@ module.exports = {
   scanEmulatorProcesses,
   killCosiPortProcesses,
   clearDeviceCaches,
-  ensureChineseInput,
-  inputText,
+  ensurePinyinIme,
   emulatorPortOwners: () => procScan.portOwners,
 };

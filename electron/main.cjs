@@ -12,7 +12,6 @@ let statusBusy = false;
 const titleSyncAt = new Map();
 const autoForwardSuppressed = new Set();
 const autoForwardAt = new Map();
-const chineseInputAt = new Map();
 let preparing = false;
 let installingImage = false;
 let shuttingDown = false;
@@ -63,18 +62,6 @@ async function ensureAutoForwards(devices) {
   if (changed) pushForwards();
 }
 
-// 运行中设备后台安装/启用 ADBKeyboard，使 ADB_INPUT_TEXT 广播可注入中文
-function ensureChineseInputs(devices) {
-  const settings = currentSettings();
-  if (settings.chineseInput === false) return;
-  const now = Date.now();
-  for (const d of (devices || []).filter(x => x.running && x.adbPort)) {
-    if (now - (chineseInputAt.get(d.id) || 0) < 15000) continue;
-    chineseInputAt.set(d.id, now);
-    void sdk.ensureChineseInput(settings, d.adbPort).catch(err => sdk.logLine(`chineseInput: ${d.id} ${err.message}`));
-  }
-}
-
 async function pushStatus() {
   if (statusBusy) return;
   statusBusy = true;
@@ -88,7 +75,6 @@ async function pushStatus() {
       pushForwards();
     }
     await ensureAutoForwards(devices);
-    ensureChineseInputs(devices);
     const enriched = withLanAddresses(devices);
     sdk.writeRuntimeState(enriched);
     send('devices:updated', enriched);
@@ -251,19 +237,9 @@ function registerIpc() {
     if (result.started) {
       await forward.autoStartAdbForward(sdk, id).catch(() => {});
       pushForwards();
-      chineseInputAt.delete(id);
-      void sdk.ensureChineseInput(currentSettings(), result.adbPort).catch(() => {});
     }
     await pushStatus();
     return result;
-  });
-  ipcMain.handle('device:input-text', async (_e, id, text) => {
-    const state = sdk.loadState();
-    const device = state.devices.find(d => d.id === id);
-    if (!device) throw new Error('设备不存在');
-    if (!sdk.runningProcess(id)) throw new Error('请先启动设备');
-    const port = (await sdk.deviceStatuses(state.settings)).find(d => d.id === id)?.adbPort || device.adbPort;
-    return sdk.inputText(state.settings, port, text);
   });
   ipcMain.handle('devices:stop', async (_e, id) => {
     titleSyncAt.delete(id);

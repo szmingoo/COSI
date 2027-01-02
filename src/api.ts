@@ -18,7 +18,6 @@ export const api = {
   startDevice: (id: string) => invoke<{ started: boolean }>('devices:start', id),
   stopDevice: (id: string) => invoke<{ stopped: boolean }>('devices:stop', id),
   deleteDevice: (id: string) => invoke<{ deleted: boolean }>('devices:delete', id),
-  inputText: (deviceId: string, text: string) => invoke<{ sent: boolean }>('device:input-text', deviceId, text),
   forwards: () => invoke<ForwardInfo[]>('forwards:list'),
   startForward: (deviceId: string, options?: { guestPort?: number; lanPort?: number }) =>
     invoke<ForwardInfo>('forwards:start', deviceId, options || {}),

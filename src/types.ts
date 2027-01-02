@@ -10,6 +10,7 @@ export interface Device {
   dpi: number;
   ramGb: number;
   cpuCores: number;
+  installPinyinIme?: boolean;
   adbPort?: number;
   adbTcpPort?: number;
   guestIp?: string;
@@ -68,7 +69,6 @@ export interface Settings {
   platformToolsPath: string;
   imagesPath: string;
   repoBase: string;
-  chineseInput: boolean;
 }
 
 export interface Progress {
@@ -85,6 +85,7 @@ export interface NewDeviceInput {
   dpi: number;
   ramGb: number;
   cpuCores: number;
+  installPinyinIme?: boolean;
 }
 
 declare global {
