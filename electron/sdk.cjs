@@ -73,6 +73,7 @@ function defaultSettings() {
     platformToolsPath: '',
     imagesPath: '',
     repoBase: REPO_BASE,
+    chineseInput: true,
   };
 }
 
@@ -1188,6 +1189,95 @@ async function deleteDevice(settings, id) {
   return { deleted: true };
 }
 
+// ---- 中文输入：内置 ADBKeyboard，启用后可通过 ADB_INPUT_TEXT 广播注入中文 ----
+const ADB_KEYBOARD_PKG = 'com.android.adbkeyboard';
+const ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME';
+
+async function waitAdbBoot(adb, serial, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await run(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], {
+      allowFailure: true, timeout: 5000,
+    });
+    if (String(res.stdout || '').trim() === '1') return true;
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  return false;
+}
+
+function adbKeyboardApk() {
+  const bundled = path.join(__dirname, '..', 'build', 'ADBKeyboard.apk');
+  const target = path.join(dataDir(), 'runtime', 'ADBKeyboard.apk');
+  if (!fs.existsSync(target)) {
+    if (!fs.existsSync(bundled)) return '';
+    ensureDir(path.dirname(target));
+    fs.copyFileSync(bundled, target);
+  }
+  return target;
+}
+
+async function ensureChineseInput(settings, port) {
+  if (!settings || settings.chineseInput === false) return false;
+  const adb = adbPath(settings);
+  if (!port || !fs.existsSync(adb)) return false;
+  const serial = `emulator-${port}`;
+  const installed = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', ADB_KEYBOARD_PKG], {
+    allowFailure: true, timeout: 8000,
+  });
+  const installedOk = String(installed.stdout || '').includes(ADB_KEYBOARD_PKG);
+  const current = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+    allowFailure: true, timeout: 8000,
+  });
+  if (installedOk && String(current.stdout || '').includes(ADB_KEYBOARD_PKG)) return true;
+  if (!(await waitAdbBoot(adb, serial))) {
+    logLine(`chineseInput: boot not completed ${serial}`);
+    return false;
+  }
+  const apk = adbKeyboardApk();
+  if (!apk) {
+    logLine('chineseInput: ADBKeyboard.apk not found');
+    return false;
+  }
+  if (!installedOk) {
+    const res = await run(adb, ['-s', serial, 'install', '-r', apk], {
+      allowFailure: true, timeout: 30000,
+    });
+    logLine(`chineseInput install ${serial}: ${`${res.stdout || ''} ${res.stderr || ''}`.trim()}`);
+  }
+  await run(adb, ['-s', serial, 'shell', 'ime', 'enable', ADB_KEYBOARD_IME], {
+    allowFailure: true, timeout: 8000,
+  });
+  const set = await run(adb, ['-s', serial, 'shell', 'ime', 'set', ADB_KEYBOARD_IME], {
+    allowFailure: true, timeout: 8000,
+  });
+  const after = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+    allowFailure: true, timeout: 8000,
+  });
+  const ok = String(after.stdout || '').includes(ADB_KEYBOARD_PKG);
+  logLine(`chineseInput ${serial}: ${ok ? 'ready' : 'failed'} ime=${String(after.stdout || '').trim()} ${String(set.stderr || '').trim()}`);
+  return ok;
+}
+
+async function inputText(settings, port, text) {
+  if (!settings || settings.chineseInput === false) throw new Error('请先在「环境配置」勾选「启用中文输入」');
+  const value = String(text ?? '');
+  if (!value) return { sent: false };
+  const adb = adbPath(settings);
+  if (!port || !fs.existsSync(adb)) throw new Error('ADB 不可用或设备未运行');
+  const serial = `emulator-${port}`;
+  await ensureChineseInput(settings, port);
+  // 含引号/换行等字符改用 ADBKeyboard 的 base64 广播，避免远端 shell 解析出错
+  const useB64 = /['"\r\n\\]/.test(value);
+  const payload = useB64 ? Buffer.from(value, 'utf8').toString('base64') : value;
+  const action = useB64 ? 'ADB_INPUT_B64' : 'ADB_INPUT_TEXT';
+  const cmd = `am broadcast -a ${action} --es msg '${payload.replace(/'/g, "'\\''")}'`;
+  const res = await run(adb, ['-s', serial, 'shell', cmd], { allowFailure: true, timeout: 10000 });
+  const output = `${res.stdout || ''} ${res.stderr || ''}`.trim();
+  if (/error:|exception/i.test(output)) throw new Error(output.slice(-400));
+  logLine(`inputText ${serial}: ${action} len=${value.length}`);
+  return { sent: true };
+}
+
 module.exports = {
   CMDLINE_TOOLS_URL,
   JDK_URL,
@@ -1224,5 +1314,7 @@ module.exports = {
   runningProcesses,
   scanEmulatorProcesses,
   killCosiPortProcesses,
+  ensureChineseInput,
+  inputText,
   emulatorPortOwners: () => procScan.portOwners,
 };

@@ -6,6 +6,7 @@ directories:
 files:
   - dist/**/*
   - electron/**/*
+  - build/ADBKeyboard.apk
   - package.json
 win:
   icon: build/icon.ico

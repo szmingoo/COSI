@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDownAZ, ArrowDownUp, CarFront, Check, ChevronDown, Clock, Columns2, Copy, Cpu, Download,
-  HardDrive, Info, Layers, LayoutGrid, List, ListOrdered, Loader2, Minus, Monitor, MoreHorizontal, Network, Pencil, Play, Plus, Power,
+  HardDrive, Info, Keyboard, Layers, LayoutGrid, List, ListOrdered, Loader2, Minus, Monitor, MoreHorizontal, Network, Pencil, Play, Plus, Power,
   RefreshCw, Search, Settings, Square, Trash2, X,
 } from 'lucide-react';
 import { api } from './api';
@@ -97,7 +97,7 @@ export default function App() {
   });
   const [createError, setCreateError] = useState('');
   const [settings, setSettings] = useState<AppSettings>({
-    sdkRoot: '', javaHome: '', cmdlineToolsPath: '', emulatorPath: '', platformToolsPath: '', imagesPath: '', repoBase: '',
+    sdkRoot: '', javaHome: '', cmdlineToolsPath: '', emulatorPath: '', platformToolsPath: '', imagesPath: '', repoBase: '', chineseInput: true,
   });
   const [forwards, setForwards] = useState<ForwardInfo[]>([]);
   const [forwardDeviceId, setForwardDeviceId] = useState<string | null>(null);
@@ -106,6 +106,10 @@ export default function App() {
   const [forwardError, setForwardError] = useState('');
   const [forwardBusy, setForwardBusy] = useState(false);
   const [lanIps, setLanIps] = useState<string[]>([]);
+  const [inputDeviceId, setInputDeviceId] = useState<string | null>(null);
+  const [inputText, setInputText] = useState('');
+  const [inputBusy, setInputBusy] = useState(false);
+  const [inputError, setInputError] = useState('');
   const [toast, setToast] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -441,6 +445,21 @@ export default function App() {
     { label: 'AAOS 镜像目录', path: env?.imagesDir || '', ok: true, check: false },
   ];
   const downloadingImage = downloading ? images.find(i => i.id === downloading.imageId) : null;
+  const inputDevice = devices.find(d => d.id === inputDeviceId) || null;
+
+  const handleSendInput = async () => {
+    if (!inputDevice || !inputText.trim() || inputBusy) return;
+    setInputBusy(true); setInputError('');
+    try {
+      await api.inputText(inputDevice.id, inputText);
+      setInputText('');
+      notify('已注入中文文本');
+    } catch (err) {
+      setInputError(String(err));
+    } finally {
+      setInputBusy(false);
+    }
+  };
 
   return (
     <div className="app">
@@ -666,6 +685,8 @@ export default function App() {
                           {rowMenuId === device.id && <div className="dropdown-menu row-menu">
                             <button type="button" disabled={!device.running}
                               onClick={() => { setRowMenuId(null); openForward(device); }}><Network size={14} />端口转发</button>
+                            <button type="button" disabled={!device.running || settings.chineseInput === false}
+                              onClick={() => { setRowMenuId(null); setInputDeviceId(device.id); setInputText(''); setInputError(''); }}><Keyboard size={14} />中文输入</button>
                             <button type="button" disabled={device.running}
                               onClick={() => { setRowMenuId(null); openEdit(device); }}><Pencil size={14} />编辑</button>
                             <button type="button" className="danger" disabled={device.running}
@@ -737,6 +758,12 @@ export default function App() {
               <label className="field">AAOS 镜像存放路径（留空使用 SDK 下 system-images）
                 <input value={settings.imagesPath} placeholder="例如 D:\AAOS\system-images" onChange={e => updateSettings({ imagesPath: e.target.value })} />
               </label>
+              <label className="field checkbox-field">
+                <input type="checkbox" checked={settings.chineseInput !== false}
+                  onChange={e => updateSettings({ chineseInput: e.target.checked })} />
+                <span>启用中文输入（ADBKeyboard）</span>
+              </label>
+              <p className="muted checkbox-hint">设备启动后自动安装并启用 ADBKeyboard，通过 ADB_INPUT_TEXT 广播注入中文，默认开启。</p>
 
               <div className="image-section">
                 <div className="section-head">
@@ -974,6 +1001,30 @@ export default function App() {
               <button type="button" className="btn btn-primary" disabled={!form.imageId || Boolean(busyId)} onClick={() => void handleSubmit()}>
                 {busyId ? <Loader2 size={15} className="spin" /> : null}
                 {editingId ? '保存修改' : '创建设备'}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {inputDevice && (
+        <div className="modal-backdrop" onClick={() => inputBusy ? null : setInputDeviceId(null)}>
+          <div className="modal input-modal" onClick={e => e.stopPropagation()}>
+            <header className="modal-head">
+              <h2>中文输入 · {inputDevice.name}</h2>
+              <button type="button" className="icon-btn" onClick={() => setInputDeviceId(null)} aria-label="关闭"><X size={16} /></button>
+            </header>
+            <div className="modal-body">
+              <p className="muted">通过 ADB_INPUT_TEXT 广播把中文注入当前聚焦的输入框，请先在车机界面点击需要输入的文本框。</p>
+              <textarea className="input-textarea" rows={4} value={inputText}
+                placeholder="输入要发送到车机的中文内容" onChange={e => setInputText(e.target.value)} />
+              {inputError && <div className="error-box inline-error"><AlertCircle size={14} />{inputError}</div>}
+            </div>
+            <footer className="modal-foot">
+              <button type="button" className="btn" onClick={() => setInputDeviceId(null)}>关闭</button>
+              <button type="button" className="btn btn-primary" disabled={!inputText.trim() || inputBusy}
+                onClick={() => void handleSendInput()}>
+                {inputBusy ? <Loader2 size={14} className="spin" /> : <Keyboard size={14} />}注入文本
               </button>
             </footer>
           </div>

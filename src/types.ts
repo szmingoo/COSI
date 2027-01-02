@@ -68,6 +68,7 @@ export interface Settings {
   platformToolsPath: string;
   imagesPath: string;
   repoBase: string;
+  chineseInput: boolean;
 }
 
 export interface Progress {
