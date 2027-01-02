@@ -1020,6 +1020,14 @@ async function startDevice(settings, id) {
   child.on('close', () => processes.delete(id));
   processes.set(id, child);
   logLine(`startDevice spawn: ${id} pid ${child.pid} port ${port}`);
+  // 启动完成后后台清理整台实例缓存，不阻塞启动界面
+  void (async () => {
+    try {
+      if (await waitAdbBoot(adbPath(settings), port, 90000)) await clearDeviceCaches(settings, port);
+    } catch (err) {
+      logLine(`clearDeviceCaches: ${err.message}`);
+    }
+  })();
   return { started: true, adbPort: port, grpcPort };
 }
 
@@ -1032,6 +1040,8 @@ async function stopDevice(settings, id) {
   const child = runningProcess(id);
   const matched = procScan.list.filter(p => p.avd === id);
   const actualPort = (matched.find(p => p.name === 'emulator.exe') || matched[0])?.port || device?.adbPort || 0;
+  // 关闭前清理整台实例缓存，避免下次启动残留损坏的着色器/渲染缓存
+  if (actualPort) await clearDeviceCaches(settings, actualPort);
   // 仅当该设备确实由 COSI 启动时才发送 emu kill，避免端口被其他软件占用时误发命令
   if (child && actualPort && fs.existsSync(adb)) {
     await run(adb, ['-s', `emulator-${actualPort}`, 'emu', 'kill'], { allowFailure: true, timeout: 4000 });
@@ -1216,46 +1226,82 @@ function adbKeyboardApk() {
   return target;
 }
 
+// ---- 实例缓存清理：启动完成后与关闭前清理整台模拟器的应用缓存，避免着色器/渲染缓存损坏导致崩溃 ----
+async function clearDeviceCaches(settings, port) {
+  const adb = adbPath(settings);
+  if (!port || !fs.existsSync(adb)) return false;
+  const serial = `emulator-${port}`;
+  const boot = await run(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], {
+    allowFailure: true, timeout: 5000,
+  });
+  if (String(boot.stdout || '').trim() !== '1') return false;
+  // trim-caches 清理所有应用的 cache 目录；Maps 的着色器/渲染缓存额外用 pm clear 彻底重置
+  for (const args of [
+    ['shell', 'pm', 'trim-caches', '0'],
+    ['shell', 'pm', 'clear', 'com.google.android.apps.maps'],
+  ]) {
+    await run(adb, ['-s', serial, ...args], { allowFailure: true, timeout: 20000 });
+  }
+  logLine(`clearDeviceCaches ${serial}: done`);
+  return true;
+}
+
+const chineseInputInflight = new Set();
+
 async function ensureChineseInput(settings, port) {
   if (!settings || settings.chineseInput === false) return false;
   const adb = adbPath(settings);
   if (!port || !fs.existsSync(adb)) return false;
   const serial = `emulator-${port}`;
-  const installed = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', ADB_KEYBOARD_PKG], {
-    allowFailure: true, timeout: 8000,
-  });
-  const installedOk = String(installed.stdout || '').includes(ADB_KEYBOARD_PKG);
-  const current = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
-    allowFailure: true, timeout: 8000,
-  });
-  if (installedOk && String(current.stdout || '').includes(ADB_KEYBOARD_PKG)) return true;
-  if (!(await waitAdbBoot(adb, serial))) {
-    logLine(`chineseInput: boot not completed ${serial}`);
-    return false;
-  }
-  const apk = adbKeyboardApk();
-  if (!apk) {
-    logLine('chineseInput: ADBKeyboard.apk not found');
-    return false;
-  }
-  if (!installedOk) {
-    const res = await run(adb, ['-s', serial, 'install', '-r', apk], {
-      allowFailure: true, timeout: 30000,
+  if (chineseInputInflight.has(serial)) return false;
+  chineseInputInflight.add(serial);
+  try {
+    const imeList = await run(adb, ['-s', serial, 'shell', 'ime', 'list', '-s'], {
+      allowFailure: true, timeout: 8000,
     });
-    logLine(`chineseInput install ${serial}: ${`${res.stdout || ''} ${res.stderr || ''}`.trim()}`);
+    const available = String(imeList.stdout || '').includes(ADB_KEYBOARD_IME);
+    const current = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+      allowFailure: true, timeout: 8000,
+    });
+    // 必须同时满足：系统已注册该输入法、且当前默认输入法就是它，才算就绪
+    if (available && String(current.stdout || '').trim() === ADB_KEYBOARD_IME) return true;
+    if (!(await waitAdbBoot(adb, serial))) {
+      logLine(`chineseInput: boot not completed ${serial}`);
+      return false;
+    }
+    const apk = adbKeyboardApk();
+    if (!apk) {
+      logLine('chineseInput: ADBKeyboard.apk not found');
+      return false;
+    }
+    if (!available) {
+      const installed = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', ADB_KEYBOARD_PKG], {
+        allowFailure: true, timeout: 8000,
+      });
+      if (!String(installed.stdout || '').includes(ADB_KEYBOARD_PKG)) {
+        const res = await run(adb, ['-s', serial, 'install', '-r', apk], {
+          allowFailure: true, timeout: 30000,
+        });
+        logLine(`chineseInput install ${serial}: ${`${res.stdout || ''} ${res.stderr || ''}`.trim()}`);
+      }
+      await run(adb, ['-s', serial, 'shell', 'ime', 'enable', ADB_KEYBOARD_IME], {
+        allowFailure: true, timeout: 8000,
+      });
+    }
+    const set = await run(adb, ['-s', serial, 'shell', 'ime', 'set', ADB_KEYBOARD_IME], {
+      allowFailure: true, timeout: 8000,
+    });
+    const setOut = `${set.stdout || ''} ${set.stderr || ''}`.trim();
+    const after = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
+      allowFailure: true, timeout: 8000,
+    });
+    const ok = String(after.stdout || '').trim() === ADB_KEYBOARD_IME
+      && !/Unknown input method|cannot be selected/i.test(setOut);
+    logLine(`chineseInput ${serial}: ${ok ? 'ready' : 'failed'} ime=${String(after.stdout || '').trim()} ${setOut}`);
+    return ok;
+  } finally {
+    chineseInputInflight.delete(serial);
   }
-  await run(adb, ['-s', serial, 'shell', 'ime', 'enable', ADB_KEYBOARD_IME], {
-    allowFailure: true, timeout: 8000,
-  });
-  const set = await run(adb, ['-s', serial, 'shell', 'ime', 'set', ADB_KEYBOARD_IME], {
-    allowFailure: true, timeout: 8000,
-  });
-  const after = await run(adb, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'default_input_method'], {
-    allowFailure: true, timeout: 8000,
-  });
-  const ok = String(after.stdout || '').includes(ADB_KEYBOARD_PKG);
-  logLine(`chineseInput ${serial}: ${ok ? 'ready' : 'failed'} ime=${String(after.stdout || '').trim()} ${String(set.stderr || '').trim()}`);
-  return ok;
 }
 
 async function inputText(settings, port, text) {
@@ -1314,6 +1360,7 @@ module.exports = {
   runningProcesses,
   scanEmulatorProcesses,
   killCosiPortProcesses,
+  clearDeviceCaches,
   ensureChineseInput,
   inputText,
   emulatorPortOwners: () => procScan.portOwners,
