@@ -2,7 +2,7 @@
 
 COSI 是一个面向 Windows 的轻量 Android Automotive OS（AAOS）模拟器管理程序，基于 **Android SDK command-line tools + Google 官方 AAOS 系统镜像** 构建，界面与交互参考 MuMu 模拟器。
 
-安装包下载：[GitHub Releases](https://github.com/szmingoo/COSI/releases)（最新安装包 [COSI-Setup-1.0.7.exe](https://github.com/szmingoo/COSI/releases/download/v1.0.7/COSI-Setup-1.0.7.exe)）
+安装包下载：[GitHub Releases](https://github.com/szmingoo/COSI/releases)（最新安装包 [COSI-Setup-1.0.8.exe](https://github.com/szmingoo/COSI/releases/download/v1.0.8/COSI-Setup-1.0.8.exe)）
 
 # 功能总览
 
