@@ -1012,7 +1012,9 @@ async function startDevice(settings, id) {
   const grpcPort = device.grpcPort && await isPortFree(device.grpcPort) ? device.grpcPort : await allocateGrpcPort(port);
   device.grpcPort = grpcPort;
   saveState(state);
-  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-grpc', String(grpcPort), '-no-snapshot-load', '-no-boot-anim', '-gpu', 'swiftshader_indirect'], {
+  // lavapipe（Mesa 3D 软件渲染）：无主机 GPU 时唯一能正常编译 Google Maps Filament 着色器的后端，
+  // swiftshader_indirect / swangle / software 均会触发 imp_materials_with_fog 着色器链接失败并反复 SIGABRT
+  const child = spawn(emulatorPath(settings), ['-avd', id, '-port', String(port), '-grpc', String(grpcPort), '-no-snapshot-load', '-no-boot-anim', '-gpu', 'lavapipe'], {
     env: buildEnv(settings),
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1025,13 +1027,14 @@ async function startDevice(settings, id) {
   child.on('close', () => processes.delete(id));
   processes.set(id, child);
   logLine(`startDevice spawn: ${id} pid ${child.pid} port ${port}`);
-  // 启动完成后后台清理缓存并按需安装拼音输入法，不阻塞启动界面
+  // 启动完成后后台安装拼音输入法、清理缓存并关闭已启动应用回到桌面，不阻塞启动界面
   const installPinyin = device.installPinyinIme !== false;
   void (async () => {
     try {
-      if (await waitAdbBoot(adbPath(settings), port, 90000)) {
+      if (await waitAdbBoot(adbPath(settings), port, 180000)) {
         await ensurePinyinIme(settings, port, installPinyin);
         await clearDeviceCaches(settings, port);
+        await closeOpenAppsAndGoHome(settings, port);
       }
     } catch (err) {
       logLine(`post-start: ${err.message}`);
@@ -1215,7 +1218,7 @@ const PINYIN_IME_ID = 'com.android.inputmethod.pinyin/.PinyinIME';
 const DEFAULT_IME = 'com.google.android.apps.automotive.inputmethod/.InputMethodService';
 const LEGACY_ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME';
 
-async function waitAdbBoot(adb, serial, timeoutMs = 90000) {
+async function waitAdbBoot(adb, serial, timeoutMs = 180000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const res = await run(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], {
@@ -1255,7 +1258,79 @@ async function clearDeviceCaches(settings, port) {
   ]) {
     await run(adb, ['-s', serial, ...args], { allowFailure: true, timeout: 20000 });
   }
-  logLine(`clearDeviceCaches ${serial}: done`);
+  // 拼音输入法的安装、启用状态与用户词库（databases/files）不受缓存清理影响；
+  // 清理后复核并恢复其默认输入法状态，确保启动时与关闭时清缓存都不会影响中文输入
+  const users = await runningUserIds(adb, serial);
+  const driverUid = users.includes(10) ? 10 : users[users.length - 1];
+  const imePkg = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', '--user', String(driverUid), PINYIN_IME_PKG], {
+    allowFailure: true, timeout: 8000,
+  });
+  const imeInstalled = String(imePkg.stdout || '').includes(PINYIN_IME_PKG);
+  if (imeInstalled) {
+    await run(adb, ['-s', serial, 'shell', 'ime', 'enable', PINYIN_IME_ID], {
+      allowFailure: true, timeout: 8000,
+    });
+    await run(adb, ['-s', serial, 'shell', 'ime', 'set', PINYIN_IME_ID], {
+      allowFailure: true, timeout: 8000,
+    });
+  }
+  logLine(`clearDeviceCaches ${serial}: done${imeInstalled ? ' (PinyinIME preserved)' : ''}`);
+  return true;
+}
+
+// ---- 启动后关闭实例中已启动的应用并回到桌面，避免默认进入地图等应用 ----
+const HOME_KEEP_PACKAGES = new Set([
+  'com.android.inputmethod.pinyin',
+  'com.android.car.stub.launcher',
+  'com.android.car.carlauncher',
+  'com.android.car.cluster.home',
+  'com.android.systemui',
+]);
+
+async function closeOpenAppsAndGoHome(settings, port) {
+  const adb = adbPath(settings);
+  if (!port || !fs.existsSync(adb)) return false;
+  const serial = `emulator-${port}`;
+  const boot = await run(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], {
+    allowFailure: true, timeout: 5000,
+  });
+  if (String(boot.stdout || '').trim() !== '1') return false;
+
+  const users = await runningUserIds(adb, serial);
+  const driverUid = users.includes(10) ? 10 : users[users.length - 1];
+  const pkgs = new Set();
+  // 最近任务中的应用
+  const recents = await run(adb, ['-s', serial, 'shell', 'dumpsys', 'activity', 'recents'], {
+    allowFailure: true, timeout: 8000,
+  });
+  const recentRe = /A=\d+:([a-zA-Z0-9_.-]+)/g;
+  let m;
+  while ((m = recentRe.exec(String(recents.stdout || '')))) pkgs.add(m[1]);
+  // 第三方应用
+  for (const uid of users) {
+    const list = await run(adb, ['-s', serial, 'shell', 'pm', 'list', 'packages', '-3', '--user', String(uid)], {
+      allowFailure: true, timeout: 8000,
+    });
+    for (const line of String(list.stdout || '').split(/\r?\n/)) {
+      const pkg = line.replace(/^package:/, '').trim();
+      if (pkg) pkgs.add(pkg);
+    }
+  }
+  // AAOS 桌面卡片会自动拉起这些预装应用
+  for (const pkg of ['com.google.android.apps.maps', 'com.android.car.media']) pkgs.add(pkg);
+
+  let stopped = 0;
+  for (const pkg of pkgs) {
+    if (HOME_KEEP_PACKAGES.has(pkg)) continue;
+    await run(adb, ['-s', serial, 'shell', 'am', 'force-stop', pkg], {
+      allowFailure: true, timeout: 5000,
+    });
+    stopped++;
+  }
+  await run(adb, ['-s', serial, 'shell', 'am', 'start', '--user', String(driverUid), '-n', 'com.android.car.stub.launcher/.StubHome'], {
+    allowFailure: true, timeout: 8000,
+  });
+  logLine(`closeOpenAppsAndGoHome ${serial}: stopped ${stopped} packages, home`);
   return true;
 }
 
@@ -1287,7 +1362,8 @@ async function ensurePinyinIme(settings, port, enabled = true) {
   if (pinyinInflight.has(serial)) return false;
   pinyinInflight.add(serial);
   try {
-    if (!(await waitAdbBoot(adb, serial))) return false;
+    // 调用方已等待开机完成；这里只做短检查，避免轮询补装时阻塞主流程
+    if (!(await waitAdbBoot(adb, serial, 5000))) return false;
     const current = await currentInputMethod(adb, serial);
     if (!enabled) {
       if (current === LEGACY_ADB_KEYBOARD_IME || current === PINYIN_IME_ID) {
@@ -1375,6 +1451,7 @@ module.exports = {
   scanEmulatorProcesses,
   killCosiPortProcesses,
   clearDeviceCaches,
+  closeOpenAppsAndGoHome,
   ensurePinyinIme,
   emulatorPortOwners: () => procScan.portOwners,
 };

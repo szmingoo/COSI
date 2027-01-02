@@ -12,6 +12,8 @@ let statusBusy = false;
 const titleSyncAt = new Map();
 const autoForwardSuppressed = new Set();
 const autoForwardAt = new Map();
+const imeCheckAt = new Map();
+const imeReady = new Set();
 let preparing = false;
 let installingImage = false;
 let shuttingDown = false;
@@ -62,12 +64,33 @@ async function ensureAutoForwards(devices) {
   if (changed) pushForwards();
 }
 
+// 运行中实例若因开机超时漏装拼音输入法，由轮询自动补装，无需用户干预
+async function ensureRunningIme(settings, devices) {
+  const now = Date.now();
+  for (const d of devices || []) {
+    const serial = d.adbPort ? `emulator-${d.adbPort}` : '';
+    if (!d.running || !serial || d.installPinyinIme === false || imeReady.has(serial)) continue;
+    if (now - (imeCheckAt.get(serial) || 0) < 15000) continue;
+    imeCheckAt.set(serial, now);
+    try {
+      const ok = await sdk.ensurePinyinIme(settings, d.adbPort, true);
+      if (ok) imeReady.add(serial);
+    } catch (err) {
+      sdk.logLine(`ensureRunningIme failed: ${serial} ${err.message}`);
+    }
+  }
+  for (const serial of imeReady) {
+    if (!devices.some(d => d.running && `emulator-${d.adbPort}` === serial)) imeReady.delete(serial);
+  }
+}
+
 async function pushStatus() {
   if (statusBusy) return;
   statusBusy = true;
   try {
     const settings = currentSettings();
     const devices = await sdk.deviceStatuses(settings);
+    void ensureRunningIme(settings, devices);
     const runningIds = new Set(devices.filter(d => d.running).map(d => d.id));
     const stale = forward.listForwards().filter(f => !runningIds.has(f.deviceId));
     if (stale.length) {
